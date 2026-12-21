@@ -10,6 +10,7 @@ module Packager
       packager init [PROJECT] [--name NAME] [--version VERSION] [--[no-]interactive] [--force]
       packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT]
       packager schema [--output PATH]
+      packager skill
       packager inspect ARTIFACT
       packager verify ARTIFACT
 
@@ -41,6 +42,8 @@ module Packager
         build(args)
       when "schema"
         schema(args)
+      when "skill"
+        skill(args)
       when "inspect"
         inspect(args)
       when "verify"
@@ -163,6 +166,16 @@ module Packager
       else
         @stdout.print(content)
       end
+    end
+
+    private def skill(args : Array(String)) : Nil
+      if args.includes?("--help") || args.includes?("-h")
+        @stdout.puts("Usage: packager skill")
+        return
+      end
+      raise Error.new("skill accepts no positional arguments") unless args.empty?
+      @stdout.print(SKILL)
+      @stdout.puts unless SKILL.ends_with?('\n')
     end
 
     private def inspect(args : Array(String)) : Nil
