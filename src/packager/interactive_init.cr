@@ -34,7 +34,28 @@ module Packager
         end
       end
       manifest.installer.prefix = @prompt.ask("Installer prefix", value: manifest.installer.prefix)
+      if @prompt.confirm("Configure packaging actions?", default: false)
+        manifest.actions.pre_packaging = prompt_actions("Pre-packaging", "shards", "build")
+        manifest.actions.post_packaging = prompt_actions("Post-packaging", "scripts/sign-artifacts", "dist")
+      end
       manifest
+    end
+
+    private def prompt_actions(phase : String, executable_placeholder : String, argument_placeholder : String) : Array(Array(String))
+      commands = [] of Array(String)
+      loop do
+        executable = @prompt.ask("#{phase} executable (blank to finish)", placeholder: executable_placeholder)
+        break if executable.empty?
+        command = [executable]
+        loop do
+          argument = @prompt.ask("#{phase} argument (blank to finish)", placeholder: argument_placeholder)
+          break if argument.empty?
+          command << argument
+        end
+        commands << command
+        break unless @prompt.confirm("Add another #{phase.downcase} action?", default: false)
+      end
+      commands
     end
   end
 end
