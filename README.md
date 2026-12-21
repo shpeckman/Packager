@@ -1,0 +1,266 @@
+# Packager
+
+Packager builds language-neutral Linux project packages from a JSON manifest. It produces deterministic `tar.gz` and `zip` archives plus self-contained `.run` installers. Dependency bundling is explicit and optional.
+
+## Requirements
+
+- Crystal 1.10 or newer to compile Packager
+- GNU `tar` and `gzip` for tar archives and installers
+- Info-ZIP `zip` and `unzip` for ZIP creation and inspection
+- POSIX shell, `tail`, and `tar` on installer targets
+- Optional: `gum` 2.x for interactive project initialization
+
+The `shpeckman/json-schema` shard generates and validates the manifest schema. Install dependencies with `shards install`.
+
+## Build
+
+```sh
+shards install
+shards build --release
+# or
+make build
+```
+
+## Install and uninstall
+
+### Curl installer
+
+Install the latest published release to `$HOME/.local/bin` without elevated privileges:
+
+```sh
+curl -fsSL https://github.com/shpeckman/packager/releases/latest/download/install.sh | sh
+```
+
+The installer detects Linux `x86_64` or `arm64`, verifies the archive SHA-256 checksum, checks for missing shared libraries, and installs only `packager` under the user-local binary directory. Set `PACKAGER_PREFIX` or `PACKAGER_BINDIR` for another location, `PACKAGER_TAG` for a specific release tag, or `PACKAGER_REPOSITORY` for a fork:
+
+```sh
+curl -fsSL https://github.com/shpeckman/packager/releases/latest/download/install.sh | PACKAGER_PREFIX="$HOME/.packager-local" sh
+curl -fsSL https://github.com/shpeckman/packager/releases/latest/download/install.sh | PACKAGER_TAG=v0.1.0 sh
+```
+
+Release binaries are dynamically linked. Required shared libraries include glibc, OpenSSL `libcrypto`, PCRE2, Boehm GC, `libgcc_s`, and zlib. Build releases on the oldest supported Linux baseline to avoid introducing newer glibc requirements.
+
+### Source installation
+
+Install to `$HOME/.local/bin` without elevated privileges:
+
+```sh
+make install
+```
+
+Uninstall from the same user-local directory:
+
+```sh
+make uninstall
+```
+
+Set `PREFIX` to use a different user-local directory, using the same override for installation and removal:
+
+```sh
+make install PREFIX="$HOME/.packager-local"
+make uninstall PREFIX="$HOME/.packager-local"
+```
+
+`BINDIR` overrides the complete binary directory. `DESTDIR` supports staged package installations without changing the configured runtime prefix:
+
+```sh
+make install DESTDIR=/tmp/packager-package PREFIX=/usr
+# installs /tmp/packager-package/usr/bin/packager
+```
+
+Run `make test` for the spec suite and `make clean` to remove build and release artifacts.
+
+## Release
+
+Build and test release artifacts for the current Linux architecture:
+
+```sh
+make release
+```
+
+`dist/` then contains:
+
+```text
+packager-linux-x86_64.tar.gz
+packager-linux-x86_64.tar.gz.sha256
+install.sh
+```
+
+The archive contains the optimized binary, README, license, installer, and JSON schema. Artifact ownership and timestamps are normalized. On `arm64`, the archive and sidecar use `packager-linux-arm64` instead.
+
+Upload all three assets to the corresponding GitHub release. For an existing release with GitHub CLI:
+
+```sh
+gh release upload TAG \
+  dist/packager-linux-*.tar.gz \
+  dist/packager-linux-*.tar.gz.sha256 \
+  dist/install.sh \
+  --clobber
+```
+
+Keep the stable architecture-based filenames: the curl installer constructs those URLs directly. After publication, the latest-release curl command above needs no version-specific changes.
+
+## Quick start
+
+```sh
+bin/packager init /path/to/project --name my-app
+cd /path/to/project
+/path/to/Packager/bin/packager build
+```
+
+Initialization uses gum automatically when running in a real terminal. Use `--no-interactive` to write the default manifest in a terminal; non-TTY execution remains non-interactive automatically. `--interactive` explicitly forces interactive behavior and therefore requires a terminal.
+
+```sh
+bin/packager init /path/to/project --no-interactive
+```
+
+Interactive prompts cover metadata, artifact formats, entrypoint, dependency mappings, and installer prefix. `--name` and `--version` supply editable defaults. Existing manifests require confirmation before replacement unless `--force` is present. All other commands remain non-interactive and do not require gum.
+
+Artifacts and SHA-256 sidecars are written to `dist/`:
+
+```text
+my-app-0.1.0.tar.gz
+my-app-0.1.0.tar.gz.sha256
+my-app-0.1.0.zip
+my-app-0.1.0.zip.sha256
+my-app-0.1.0.run
+my-app-0.1.0.run.sha256
+```
+
+## Manifest
+
+`packager init` creates a starting manifest. A complete example:
+
+```json
+{
+  "$schema": "./packager.schema.json",
+  "name": "my-app",
+  "version": "1.2.0",
+  "description": "Example application",
+  "license": "MIT",
+  "formats": ["tar.gz", "zip", "run"],
+  "files": [
+    "bin/**",
+    "lib/**",
+    "share/**",
+    "assets/**",
+    "README.md",
+    "LICENSE"
+  ],
+  "excludes": [
+    ".git",
+    ".git/**",
+    "dist",
+    "dist/**",
+    "**/*.tmp"
+  ],
+  "entrypoint": "bin/my-app",
+  "dependencies": {
+    "bundle": true,
+    "files": [
+      {
+        "source": "vendor/example",
+        "destination": "lib/example"
+      },
+      {
+        "source": "third_party/licenses.txt",
+        "destination": "share/doc/my-app/third-party-licenses.txt"
+      }
+    ]
+  },
+  "installer": {
+    "prefix": "/opt/my-app"
+  }
+}
+```
+
+### JSON Schema
+
+Export the draft 2020-12 schema for editor completion and validation:
+
+```sh
+packager schema > packager.schema.json
+# or
+packager schema --output packager.schema.json
+```
+
+The schema is generated from `Packager::Manifest`, with explicit constraints for defaulted fields, artifact formats, source arrays, and closed nested objects. Builds validate the raw JSON before deserialization and report up to 20 violations with JSON Pointer locations. Semantic checks that require filesystem or path context remain in Packager.
+
+### File selection
+
+- `files` contains project-relative glob patterns. Matching directories, including empty directories, are copied recursively while preserving paths relative to the project root.
+- `excludes` contains project-relative glob patterns. Excluding a directory skips its complete subtree, including when a nested file matches a `files` pattern directly.
+- The selected output directory is automatically excluded, even when it is not named `dist`. It must not be the project root.
+- `entrypoint` is optional. When present, it must name a selected executable file.
+- Symbolic links and special files are rejected. Every source path component is checked, including symlinked ancestors, and canonical paths must remain inside the project root.
+- Every selected source and dependency must remain inside the project root. Sources are revalidated immediately before staging.
+
+### Dependencies
+
+Language-neutral packaging cannot safely infer dependencies. Set `dependencies.bundle` to `true` and map each project-local file or directory explicitly. A source file maps to its exact destination; a source directory maps recursively below its destination. When `bundle` is `false`, mappings are ignored.
+
+### Reproducibility
+
+With identical archive-tool versions, selected contents, paths, executable bits, manifest metadata, and Packager version, builds produce byte-identical artifacts. Files are sorted, non-executable modes become `0644`, executable modes become `0755`, ownership is normalized, and timestamps are fixed at `2000-01-01 00:00:00 UTC`. Archiver option environment variables are cleared, ZIP builds use UTC, and temporary workspaces are private to the current user.
+
+## Commands
+
+Build all manifest formats:
+
+```sh
+packager build
+```
+
+Build selected formats and choose output location:
+
+```sh
+packager build --format tar.gz --format run --output build/packages
+packager build -f tar.gz,zip
+```
+
+Use an alternate manifest:
+
+```sh
+packager build --config packaging/release.json
+```
+
+Export the manifest schema:
+
+```sh
+packager schema --output packager.schema.json
+```
+
+Inspect archive contents:
+
+```sh
+packager inspect dist/my-app-1.2.0.tar.gz
+packager inspect dist/my-app-1.2.0.zip
+packager inspect dist/my-app-1.2.0.run
+```
+
+Verify archive integrity and its checksum sidecar when present:
+
+```sh
+packager verify dist/my-app-1.2.0.tar.gz
+```
+
+## Linux installer
+
+The `.run` artifact embeds the complete `tar.gz` payload. It does not need Packager on the target machine.
+
+```sh
+./my-app-1.2.0.run --verify
+./my-app-1.2.0.run --list
+./my-app-1.2.0.run
+./my-app-1.2.0.run --prefix "$HOME/.local"
+```
+
+The configured prefix must be absolute. Installation copies package paths below that prefix. For example, `bin/my-app` becomes `/opt/my-app/bin/my-app` with the example configuration. Use suitable privileges for system directories.
+
+Before modifying files, the installer scans every destination path and rejects the prefix or any existing destination component that is a symbolic link. Do not install into trees writable by untrusted users; pathname checks cannot eliminate concurrent filesystem replacement races.
+
+## Tests
+
+```sh
+crystal spec
+```

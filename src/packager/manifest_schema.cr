@@ -1,0 +1,53 @@
+require "json-schema"
+
+module Packager
+  # Builds and validates the JSON Schema representation of `Manifest`.
+  module ManifestSchema
+    DIALECT = "https://json-schema.org/draft/2020-12/schema"
+
+    # Returns the draft 2020-12 schema for `packager.json`.
+    def self.document : JSON::Any
+      schema = JSON.parse(Manifest.json_schema.to_json)
+      root = schema.as_h
+      root["$schema"] = JSON::Any.new(DIALECT)
+      root["title"] = JSON::Any.new("Packager manifest")
+      root["additionalProperties"] = JSON::Any.new(false)
+      root["required"] = string_array(["name", "version"])
+
+      properties = root["properties"].as_h
+      properties["$schema"].as_h["format"] = JSON::Any.new("uri-reference")
+      formats = properties["formats"].as_h
+      formats["items"] = JSON.parse({type: "string", enum: Builder::FORMATS}.to_json)
+      formats["minItems"] = JSON::Any.new(1_i64)
+      formats["uniqueItems"] = JSON::Any.new(true)
+      constrain_patterns(properties["files"], min_items: true)
+      constrain_patterns(properties["excludes"])
+
+      dependencies = properties["dependencies"].as_h
+      dependencies["additionalProperties"] = JSON::Any.new(false)
+      dependencies.delete("required")
+      mapping = dependencies["properties"].as_h["files"].as_h["items"].as_h
+      mapping["additionalProperties"] = JSON::Any.new(false)
+
+      installer = properties["installer"].as_h
+      installer["additionalProperties"] = JSON::Any.new(false)
+      installer.delete("required")
+      schema
+    end
+
+    # Returns all schema violations in *document*.
+    def self.validate(document : JSON::Any) : Array(JSON::Schema::Error)
+      JSON::Schema::Validator.new(document()).validate(document)
+    end
+
+    private def self.constrain_patterns(schema : JSON::Any, min_items : Bool = false) : Nil
+      object = schema.as_h
+      object["minItems"] = JSON::Any.new(1_i64) if min_items
+      object["items"].as_h["minLength"] = JSON::Any.new(1_i64)
+    end
+
+    private def self.string_array(values : Array(String)) : JSON::Any
+      JSON::Any.new(values.map { |value| JSON::Any.new(value) })
+    end
+  end
+end

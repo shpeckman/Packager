@@ -1,0 +1,328 @@
+require "./spec_helper"
+
+describe Packager do
+  it "builds reproducible archives and an installer with bundled dependencies" do
+    with_project do |root|
+      create_project(root)
+      first = Packager::Builder.new(root).build
+      first_digests = first.map(&.sha256)
+      first.map(&.format).should eq(["tar.gz", "zip", "run"])
+
+      second = Packager::Builder.new(root).build
+      second.map(&.sha256).should eq(first_digests)
+
+      first.each do |artifact|
+        Packager::Artifact.verify(artifact.path).should be_true
+        Packager::Artifact.inspect(artifact.path).sha256.should eq(artifact.sha256)
+      end
+
+      listing = Packager::Artifact.inspect(first[0].path).entries
+      listing.should contain("./bin/demo")
+      listing.should contain("./lib/example/library.txt")
+      listing.should_not contain("./packager.json")
+
+      installer = first.find! { |artifact| artifact.format == "run" }.path
+      File.chmod(installer, 0o644)
+      Packager::Artifact.verify(installer).should be_true
+      File.chmod(installer, 0o755)
+      prefix = File.join(root, "installed prefix")
+      Packager::Command.run!(installer, ["--prefix", prefix])
+      File.read(File.join(prefix, "assets/data.txt")).should eq("asset\n")
+      File.read(File.join(prefix, "lib/example/library.txt")).should eq("dependency\n")
+      File::Info.executable?(File.join(prefix, "bin/demo")).should be_true
+      Packager::Command.run!(File.join(prefix, "bin/demo"), [] of String).should eq("packaged\n")
+    end
+  end
+
+  it "excludes a custom output directory from recursive file selection" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["tar.gz"])
+      path = File.join(root, "packager.json")
+      manifest = Packager::Manifest.from_json(File.read(path))
+      manifest.files = ["**"]
+      File.write(path, manifest.to_pretty_json + '\n')
+
+      first = Packager::Builder.new(root, output: "release").build.first
+      second = Packager::Builder.new(root, output: "release").build.first
+      second.sha256.should eq(first.sha256)
+      Packager::Artifact.inspect(first.path).entries.any?(&.includes?("release/")).should be_false
+    end
+  end
+
+  it "rejects the project root as output directory" do
+    with_project do |root|
+      create_project(root)
+      expect_raises(Packager::Error, "output directory must not be the project root") do
+        Packager::Builder.new(root, output: ".")
+      end
+    end
+  end
+
+  it "normalizes modes and ignores dependency mappings when bundling is disabled" do
+    with_project do |root|
+      create_project(root)
+      File.chmod(File.join(root, "README.md"), 0o777)
+      write_manifest(root, formats: ["tar.gz"], bundle: false)
+      artifact = Packager::Builder.new(root).build.first
+      listing = Packager::Artifact.inspect(artifact.path).entries
+      listing.should_not contain("./lib/example/library.txt")
+      verbose = Packager::Command.run!("tar", ["-tvzf", artifact.path])
+      verbose.should contain("-rwxr-xr-x")
+      verbose.should contain("-rw-r--r--")
+      verbose.should_not contain("lib/example")
+    end
+  end
+
+  it "rejects dependency traversal and symbolic links" do
+    with_project do |root|
+      create_project(root)
+      manifest = Packager::Manifest.new("demo", "1.0.0")
+      manifest.files = ["README.md"]
+      manifest.dependencies.bundle = true
+      manifest.dependencies.files = [Packager::Manifest::Mapping.new("../outside", "lib/outside")]
+      expect_raises(Packager::Error, "dependency source must not contain") do
+        manifest.validate!
+      end
+
+      write_manifest(root, formats: ["tar.gz"], bundle: false)
+      File.symlink(File.join(root, "README.md"), File.join(root, "assets/link"))
+      expect_raises(Packager::Error, "symbolic links are not supported") do
+        Packager::Builder.new(root).build
+      end
+    end
+  end
+
+  it "rejects unknown manifest keys" do
+    with_project do |root|
+      create_project(root)
+      path = File.join(root, "packager.json")
+      json = File.read(path).gsub("\"description\"", "\"descripton\"")
+      File.write(path, json)
+      expect_raises(Packager::Error, "invalid manifest") do
+        Packager::Builder.new(root)
+      end
+    end
+  end
+
+  it "detects checksum sidecar mismatches" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["tar.gz"])
+      artifact = Packager::Builder.new(root).build.first
+      File.write(artifact.path + ".sha256", "#{"0" * 64}  #{File.basename(artifact.path)}\n")
+      expect_raises(Packager::Error, "checksum mismatch") do
+        Packager::Artifact.verify(artifact.path)
+      end
+    end
+  end
+
+  it "rejects symlinked ancestors for project files and dependencies" do
+    with_project do |outer|
+      root = File.join(outer, "project")
+      outside = File.join(outer, "outside")
+      Dir.mkdir_p(root)
+      Dir.mkdir_p(outside)
+      create_project(root)
+      File.write(File.join(outside, "secret.txt"), "secret\n")
+      File.symlink(outside, File.join(root, "linked"))
+
+      path = File.join(root, "packager.json")
+      manifest = Packager::Manifest.from_json(File.read(path))
+      manifest.formats = ["tar.gz"]
+      manifest.files = ["linked/secret.txt"]
+      manifest.entrypoint = nil
+      manifest.dependencies.bundle = false
+      File.write(path, manifest.to_pretty_json + '\n')
+      expect_raises(Packager::Error, "symbolic links are not supported") do
+        Packager::Builder.new(root).build
+      end
+
+      manifest.files = ["README.md"]
+      manifest.dependencies.bundle = true
+      manifest.dependencies.files = [Packager::Manifest::Mapping.new("linked/secret.txt", "lib/secret.txt")]
+      File.write(path, manifest.to_pretty_json + '\n')
+      expect_raises(Packager::Error, "symbolic links are not supported") do
+        Packager::Builder.new(root).build
+      end
+    end
+  end
+
+  it "excludes direct descendants of excluded directories and hidden matches" do
+    with_project do |root|
+      create_project(root)
+      Dir.mkdir_p(File.join(root, "private"))
+      Dir.mkdir_p(File.join(root, ".cache"))
+      File.write(File.join(root, "private/key.txt"), "private\n")
+      File.write(File.join(root, ".cache/hidden.tmp"), "hidden\n")
+      File.write(File.join(root, ".root.tmp"), "hidden\n")
+      path = File.join(root, "packager.json")
+      manifest = Packager::Manifest.from_json(File.read(path))
+      manifest.formats = ["tar.gz"]
+      manifest.files = ["README.md", "private/key.txt", "**/*.tmp"]
+      manifest.excludes += ["private", "**/*.tmp"]
+      manifest.entrypoint = nil
+      manifest.dependencies.bundle = false
+      File.write(path, manifest.to_pretty_json + '\n')
+
+      entries = Packager::Artifact.inspect(Packager::Builder.new(root).build.first.path).entries
+      entries.should contain("./README.md")
+      entries.any? { |entry| entry.includes?("private") || entry.ends_with?(".tmp") }.should be_false
+    end
+  end
+
+  it "does not overwrite files through pre-existing installer symlinks" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["run"])
+      installer = Packager::Builder.new(root).build.first.path
+      prefix = File.join(root, "prefix")
+      outside = File.join(root, "outside")
+      Dir.mkdir_p(File.join(prefix, "bin"))
+      Dir.mkdir_p(outside)
+      victim = File.join(outside, "victim")
+      File.write(victim, "unchanged\n")
+      File.symlink(victim, File.join(prefix, "bin/demo"))
+      expect_raises(Packager::Error, "destination contains a symbolic link") do
+        Packager::Command.run!(installer, ["--prefix", prefix])
+      end
+      File.read(victim).should eq("unchanged\n")
+      File.delete(File.join(prefix, "bin/demo"))
+      Packager::Command.run!(installer, ["--prefix", prefix])
+      File.read(File.join(prefix, "bin/demo")).should contain("echo packaged")
+
+      FileUtils.rm_rf(File.join(prefix, "assets"))
+      File.symlink(outside, File.join(prefix, "assets"))
+      expect_raises(Packager::Error, "destination contains a symbolic link") do
+        Packager::Command.run!(installer, ["--prefix", prefix])
+      end
+      File.read(victim).should eq("unchanged\n")
+      Dir.children(outside).should eq(["victim"])
+    end
+  end
+
+  it "ignores hostile archiver environments and timezone changes" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["tar.gz", "zip", "run"])
+      baseline = Packager::Builder.new(root).build.map(&.sha256)
+      environment = {
+        "TAR_OPTIONS" => "--no-recursion",
+        "GZIP"        => "-9",
+        "ZIPOPT"      => "-0",
+        "UNZIP"       => "-q",
+        "ZIPINFO"     => "-q",
+        "TZ"          => "Pacific/Kiritimati",
+      }
+      with_environment(environment) do
+        Packager::Builder.new(root).build.map(&.sha256).should eq(baseline)
+      end
+      with_environment({"TZ" => "America/New_York"}) do
+        Packager::Builder.new(root).build.map(&.sha256).should eq(baseline)
+      end
+    end
+  end
+
+  it "supports glob metacharacters in the project root" do
+    with_project do |outer|
+      root = File.join(outer, "project[1]")
+      Dir.mkdir_p(root)
+      create_project(root)
+      write_manifest(root, formats: ["tar.gz", "zip"])
+      artifacts = Packager::Builder.new(root).build
+      artifacts.each do |artifact|
+        Packager::Artifact.inspect(artifact.path).entries.any? { |entry| entry.includes?("bin/demo") }.should be_true
+      end
+    end
+  end
+
+  it "preserves empty directories in every artifact and installation" do
+    with_project do |root|
+      create_project(root)
+      Dir.mkdir_p(File.join(root, "assets/empty/nested"))
+      artifacts = Packager::Builder.new(root).build
+      artifacts.each do |artifact|
+        entries = Packager::Artifact.inspect(artifact.path).entries
+        entries.any? { |entry| entry.ends_with?("assets/empty/") }.should be_true
+        entries.any? { |entry| entry.ends_with?("assets/empty/nested/") }.should be_true
+      end
+
+      prefix = File.join(root, "empty-prefix")
+      installer = artifacts.find! { |artifact| artifact.format == "run" }.path
+      Packager::Command.run!(installer, ["--prefix", prefix])
+      File.directory?(File.join(prefix, "assets/empty/nested")).should be_true
+    end
+  end
+
+  it "builds an interactive manifest through a prompt provider" do
+    prompt = FakePrompter.new(
+      ["demo", "2.0.0", "Demo package", "MIT", "bin/demo", "vendor/example", "lib/example", "/opt/demo"],
+      ["tar.gz", "run"],
+      [true, false]
+    )
+    manifest = Packager::InteractiveInit.new(prompt).manifest("default", "0.1.0")
+    manifest.name.should eq("demo")
+    manifest.version.should eq("2.0.0")
+    manifest.description.should eq("Demo package")
+    manifest.license.should eq("MIT")
+    manifest.formats.should eq(["tar.gz", "run"])
+    manifest.entrypoint.should eq("bin/demo")
+    manifest.dependencies.bundle.should be_true
+    manifest.dependencies.files.map(&.source).should eq(["vendor/example"])
+    manifest.dependencies.files.map(&.destination).should eq(["lib/example"])
+    manifest.installer.prefix.should eq("/opt/demo")
+    manifest.validate!
+  end
+
+  it "exports a schema that accepts minimal manifests and $schema references" do
+    with_project do |root|
+      create_project(root)
+      File.write(File.join(root, "packager.json"), <<-JSON
+        {
+          "$schema": "./packager.schema.json",
+          "name": "demo",
+          "version": "1.2.0",
+          "files": ["README.md"]
+        }
+        JSON
+      )
+      artifact = Packager::Builder.new(root).build.first
+      Packager::Artifact.inspect(artifact.path).entries.should contain("./README.md")
+
+      output = IO::Memory.new
+      status = Packager::CLI.new(["schema"], output, IO::Memory.new).run
+      status.should eq(0)
+      schema = JSON.parse(output.to_s)
+      schema["$schema"].as_s.should eq(Packager::ManifestSchema::DIALECT)
+      schema["required"].as_a.map(&.as_s).should eq(["name", "version"])
+      Packager::ManifestSchema.validate(JSON.parse(File.read(File.join(root, "packager.json")))).should be_empty
+    end
+  end
+
+  it "reports aggregated JSON Schema violations" do
+    with_project do |root|
+      create_project(root)
+      File.write(File.join(root, "packager.json"), %({"name":7,"version":"1.0.0","files":[],"formats":["bogus"]}))
+      error = expect_raises(Packager::Error, "invalid manifest") do
+        Packager::Builder.new(root)
+      end
+      message = error.message.not_nil!
+      message.should contain("/name")
+      message.should contain("/files")
+      message.should contain("/formats/0")
+    end
+  end
+
+  it "initializes a manifest through the CLI" do
+    with_project do |root|
+      output = IO::Memory.new
+      error = IO::Memory.new
+      status = Packager::CLI.new(["init", root, "--name", "sample"], output, error).run
+      status.should eq(0)
+      error.to_s.should be_empty
+      manifest = Packager::Manifest.from_json(File.read(File.join(root, "packager.json")))
+      manifest.name.should eq("sample")
+      manifest.formats.should eq(["tar.gz", "zip", "run"])
+    end
+  end
+end

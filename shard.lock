@@ -1,0 +1,6 @@
+version: 2.0
+shards:
+  json-schema:
+    git: https://github.com/shpeckman/json-schema.git
+    version: 2.2.1
+
