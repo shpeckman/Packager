@@ -15,7 +15,7 @@ module Packager
     def initialize(project : String, config : String? = nil, output : String = "dist", formats : Array(String)? = nil, @stdout : IO = STDOUT, @stderr : IO = STDERR)
       @root = File.realpath(project)
       raise Error.new("project is not a directory: #{project}") unless File.directory?(@root)
-      config_path = File.expand_path(config || "packager.json", @root)
+      config_path = config ? File.expand_path(config, @root) : ManifestFile.find(@root)
       unless File.file?(config_path)
         raise Error.new("manifest not found: #{config_path}; run `packager init #{project}`")
       end
@@ -56,7 +56,7 @@ module Packager
     end
 
     private def parse_manifest(path : String) : Manifest
-      document = JSON.parse(File.read(path))
+      document = ManifestFile.read(path)
       errors = ManifestSchema.validate(document)
       unless errors.empty?
         details = errors.first(20).map { |error| "  - #{error}" }.join('\n')
@@ -65,7 +65,7 @@ module Packager
         raise Error.new("invalid manifest #{path}:\n#{details}")
       end
       Manifest.from_json(document.to_json)
-    rescue ex : JSON::ParseException
+    rescue ex : JSON::ParseException | YAML::ParseException
       raise Error.new("invalid manifest #{path}: #{ex.message}")
     end
 

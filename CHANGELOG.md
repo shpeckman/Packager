@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.3.0] - 2026-12-21
+
+### Added
+
+- support YAML package manifests
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

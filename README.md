@@ -129,7 +129,25 @@ my-app-0.1.0.run.sha256
 
 ## Manifest
 
-`packager init` creates a starting manifest. A complete example:
+Packager accepts `packager.json` and `packager.yml`; explicit `--config` paths also accept `.yaml`. Auto-discovery requires exactly one default manifest. When both JSON and YAML exist, select one with `packager build --config packager.yml`. `packager init` creates JSON by default, while replacing an existing YAML manifest preserves YAML output.
+
+A YAML manifest uses the same fields, schema validation, and semantic checks:
+
+```yaml
+$schema: ./packager.schema.json
+name: my-app
+version: 1.2.0
+formats: [tar.gz, zip, run]
+files:
+  - bin/**
+  - share/**
+entrypoint: bin/my-app
+actions:
+  pre-packaging:
+    - [shards, build, --release]
+```
+
+`packager init` creates a starting manifest. A complete JSON example:
 
 ```json
 {
@@ -192,7 +210,7 @@ packager schema > packager.schema.json
 packager schema --output packager.schema.json
 ```
 
-The schema is generated from `Packager::Manifest`, with explicit constraints for defaulted fields, artifact formats, source arrays, and closed nested objects. Builds validate the raw JSON before deserialization and report up to 20 violations with JSON Pointer locations. Semantic checks that require filesystem or path context remain in Packager.
+The schema is generated from `Packager::Manifest`, with explicit constraints for defaulted fields, artifact formats, source arrays, action commands, and closed nested objects. YAML is converted to JSON-compatible data, then receives the same validation. Builds report up to 20 violations with JSON Pointer locations. Semantic checks that require filesystem or path context remain in Packager.
 
 ### File selection
 
@@ -253,6 +271,7 @@ Use an alternate manifest:
 
 ```sh
 packager build --config packaging/release.json
+packager build --config packager.yml
 ```
 
 Export the manifest schema:
