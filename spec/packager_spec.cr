@@ -469,6 +469,18 @@ describe Packager do
     end
   end
 
+  it "prints the embedded skill document through the CLI" do
+    output = IO::Memory.new
+    error = IO::Memory.new
+    status = Packager::CLI.new(["skill"], output, error).run
+    status.should eq(0)
+    error.to_s.should be_empty
+    output.to_s.should eq(Packager::SKILL)
+    output.to_s.should contain("name: packager")
+    output.to_s.should contain("packager build")
+    output.to_s.should contain("pre-packaging")
+  end
+
   it "initializes a manifest through the CLI" do
     with_project do |root|
       output = IO::Memory.new

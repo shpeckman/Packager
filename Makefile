@@ -24,7 +24,7 @@ all: build
 
 build: $(BINARY)
 
-$(BINARY): $(SOURCES) shard.yml shard.lock
+$(BINARY): $(SOURCES) shard.yml shard.lock SKILL.md
 	$(SHARDS) install
 	$(SHARDS) build --release
 
@@ -43,7 +43,7 @@ uninstall:
 release: test $(RELEASE_ARCHIVE).sha256 $(DISTDIR)/install.sh
 	@printf 'Release assets ready in %s (packager %s, Linux %s)\n' "$(DISTDIR)" "$(VERSION)" "$(RELEASE_ARCH)"
 
-$(RELEASE_BINARY): $(SOURCES) shard.yml shard.lock
+$(RELEASE_BINARY): $(SOURCES) shard.yml shard.lock SKILL.md
 	$(SHARDS) install
 	$(INSTALL) -d "$(RELEASE_ROOT)"
 	$(CRYSTAL) build --release src/packager.cr -o "$(RELEASE_BINARY)"

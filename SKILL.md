@@ -1,0 +1,124 @@
+---
+name: packager
+description: Build, verify, install, and release reproducible Linux project packages with Packager.
+---
+
+# Packager
+
+Use Packager to turn a project directory into deterministic `tar.gz` and `zip` archives or a self-contained Linux `.run` installer. Manifests are language-neutral. Compilation, code generation, tests, and signing belong in packaging actions.
+
+## Workflow
+
+1. Run `packager init [PROJECT]` to create a manifest. Interactive gum prompts are the default in a real terminal; use `--no-interactive` for defaults or automation.
+2. Edit `packager.json` or `packager.yml` to select files, formats, dependencies, installer settings, and actions.
+3. Optionally run `packager schema --output packager.schema.json` and reference it with `$schema` in the manifest.
+4. Run `packager build [PROJECT]` from any directory.
+5. Run `packager inspect ARTIFACT` and `packager verify ARTIFACT` before publishing.
+6. Install the `.run` artifact with an explicit user-local prefix when system installation is not intended.
+
+## Manifest selection
+
+Packager auto-discovers `packager.json` or `packager.yml`. When both exist, choose one with `--config`; `.yaml` is also accepted for explicit paths. JSON is the initialization default. Existing YAML manifests are rewritten as YAML.
+
+Minimal YAML example:
+
+```yaml
+$schema: ./packager.schema.json
+name: my-app
+version: 1.0.0
+formats: [tar.gz, zip, run]
+files:
+  - bin/my-app
+  - share/**
+entrypoint: bin/my-app
+installer:
+  prefix: /usr/local
+actions:
+  pre-packaging:
+    - [make, build]
+```
+
+Important behavior:
+
+- Package paths preserve project-relative source paths. Stage files under the exact layout wanted in the archive; Packager does not strip staging-directory prefixes.
+- Source directories are recursive. Empty directories are preserved.
+- `excludes` removes complete directory subtrees, including directly selected descendants.
+- The output directory is excluded automatically and cannot be the project root.
+- `entrypoint` is optional but must identify a selected executable.
+- Sources must stay inside the canonical project root. Symbolic links, including symlinked ancestors, are rejected.
+- Dependency mappings are optional and explicit. Do not bundle source libraries already compiled into a binary.
+
+## Packaging actions
+
+Use argument arrays, not shell command strings:
+
+```yaml
+actions:
+  pre-packaging:
+    - [shards, build, --release]
+    - [scripts/pre-packaging]
+  post-packaging:
+    - [scripts/sign-artifacts, dist]
+```
+
+Pre-actions run after output-directory creation and before source collection, so generated binaries can be packaged. Post-actions run after every artifact and SHA-256 sidecar exists. Commands run directly from the project root without implicit shell interpretation. Use `["sh", "-c", "..."]` only when shell syntax is necessary.
+
+The first failed action stops the build. Pre failure prevents new artifacts; post failure leaves completed artifacts intact. Standard input is closed, while output and error are forwarded.
+
+Action environment:
+
+- `PACKAGER_PHASE`: `pre-packaging` or `post-packaging`
+- `PACKAGER_PROJECT`: absolute project root
+- `PACKAGER_OUTPUT`: absolute output directory
+- `PACKAGER_NAME` and `PACKAGER_VERSION`: manifest metadata
+- `PACKAGER_FORMATS`: comma-separated selected formats
+- `PACKAGER_ARTIFACTS`: newline-separated absolute artifact paths; empty during pre-packaging
+
+Actions execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects. Prefer detached signatures over modifying artifacts after checksum generation.
+
+## Build and verification commands
+
+```sh
+packager build
+packager build --format tar.gz --format run --output dist
+packager build -f tar.gz,zip --config packager.yml
+packager inspect dist/my-app-1.0.0.tar.gz
+packager verify dist/my-app-1.0.0.run
+```
+
+Builds write SHA-256 sidecars. Verification checks archive integrity and the sidecar when present. Builds normalize ordering, ownership, modes, and timestamps; archive-tool environments are sanitized and ZIP timestamps use UTC. Keep archive-tool versions consistent when comparing digests.
+
+## Installation
+
+Install a packaged application without global changes:
+
+```sh
+./dist/my-app-1.0.0.run --prefix "$HOME/.local"
+```
+
+The installer supports `--list`, `--verify`, and `--prefix`. It rejects absolute archive paths, traversal, and existing symbolic links in destination paths. Do not install into trees writable by untrusted users.
+
+Install Packager itself from a published release:
+
+```sh
+curl -fsSL https://github.com/shpeckman/Packager/releases/latest/download/install.sh | sh
+```
+
+Or install from source:
+
+```sh
+make install
+make uninstall
+```
+
+Both use `$HOME/.local/bin` by default. `PREFIX`, `BINDIR`, and `DESTDIR` can override source-install paths.
+
+## Packager self-release
+
+```sh
+make release
+```
+
+This runs specs, compiles an optimized binary, generates the schema, and creates `dist/packager-linux-ARCH.tar.gz`, its `.sha256` sidecar, and `dist/install.sh`. Verify the sidecar before upload. Publish those assets to the matching GitHub release so the curl URL works.
+
+Release binaries are dynamically linked. Build on the oldest supported Linux baseline and check runtime libraries with `ldd` when targeting other machines.

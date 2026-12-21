@@ -280,6 +280,12 @@ Export the manifest schema:
 packager schema --output packager.schema.json
 ```
 
+Print the embedded agent skill document from any working directory:
+
+```sh
+packager skill
+```
+
 Inspect archive contents:
 
 ```sh
