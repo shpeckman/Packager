@@ -86,7 +86,7 @@ module Packager
       Gum.ensure_available! if interactive
       Dir.mkdir_p(project)
       root = File.realpath(project)
-      config = File.join(root, "packager.json")
+      config = ManifestFile.find(root)
       if File.exists?(config) && !force
         if interactive
           unless Gum.new.confirm("Replace #{config}?", default: false)
@@ -107,7 +107,7 @@ module Packager
                    end
                  end
       manifest.validate!
-      File.write(config, manifest.to_pretty_json + '\n')
+      ManifestFile.write(config, manifest)
       @stdout.puts("created #{config}")
       @stdout.puts("edit files and dependencies, then run `packager build #{project}`")
     end

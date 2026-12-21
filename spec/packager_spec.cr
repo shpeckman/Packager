@@ -368,6 +368,62 @@ describe Packager do
     manifest.validate!
   end
 
+  it "builds from an auto-discovered packager.yml" do
+    with_project do |root|
+      create_project(root)
+      File.delete(File.join(root, "packager.json"))
+      Dir.mkdir_p(File.join(root, "scripts"))
+      script = File.join(root, "scripts/generate.sh")
+      File.write(script, "#!/bin/sh\nprintf 'yaml-generated\\n' > assets/yaml.txt\n")
+      File.chmod(script, 0o755)
+      File.write(File.join(root, "packager.yml"), <<-YAML
+        name: yaml-demo
+        version: 1.0.0
+        formats: [tar.gz]
+        files: [README.md, assets/**]
+        actions:
+          pre-packaging:
+            - [scripts/generate.sh]
+        YAML
+      )
+      artifact = Packager::Builder.new(root).build.first
+      File.basename(artifact.path).should eq("yaml-demo-1.0.0.tar.gz")
+      entries = Packager::Artifact.inspect(artifact.path).entries
+      entries.should contain("./README.md")
+      entries.should contain("./assets/yaml.txt")
+    end
+  end
+
+  it "requires --config when JSON and YAML manifests coexist" do
+    with_project do |root|
+      create_project(root)
+      File.write(File.join(root, "packager.yml"), <<-YAML
+        name: yaml-demo
+        version: 1.0.0
+        formats: [tar.gz]
+        files: [README.md]
+        YAML
+      )
+      expect_raises(Packager::Error, "multiple manifests found") do
+        Packager::Builder.new(root)
+      end
+      artifact = Packager::Builder.new(root, config: "packager.yml").build.first
+      File.basename(artifact.path).should eq("yaml-demo-1.0.0.tar.gz")
+    end
+  end
+
+  it "rewrites an existing YAML manifest as YAML during init" do
+    with_project do |root|
+      File.write(File.join(root, "packager.yml"), "name: old\nversion: 0.1.0\nfiles: [README.md]\n")
+      status = Packager::CLI.new(["init", root, "--force", "--no-interactive", "--name", "yaml-init"], IO::Memory.new, IO::Memory.new).run
+      status.should eq(0)
+      File.exists?(File.join(root, "packager.json")).should be_false
+      document = YAML.parse(File.read(File.join(root, "packager.yml")))
+      document["name"].as_s.should eq("yaml-init")
+      document["formats"].as_a.map(&.as_s).should eq(["tar.gz", "zip", "run"])
+    end
+  end
+
   it "exports a schema that accepts minimal manifests and $schema references" do
     with_project do |root|
       create_project(root)
