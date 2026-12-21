@@ -25,6 +25,7 @@ module Packager
     property entrypoint : String? = nil
     property dependencies : Dependencies = Dependencies.new
     property installer : Installer = Installer.new
+    property actions : Actions = Actions.new
 
     def initialize(@name : String, @version : String)
     end
@@ -63,6 +64,15 @@ module Packager
       @dependencies.files.each do |mapping|
         validate_relative_path!(mapping.source, "dependency source")
         validate_relative_path!(mapping.destination, "dependency destination")
+      end
+      {@actions.pre_packaging, @actions.post_packaging}.each do |commands|
+        commands.each do |command|
+          raise Error.new("actions must not contain empty commands") if command.empty?
+          raise Error.new("action executable must not be empty") if command.first.empty?
+          if command.any? { |argument| argument.includes?('\0') }
+            raise Error.new("action arguments must not contain null bytes")
+          end
+        end
       end
     end
 
@@ -114,6 +124,20 @@ module Packager
       property destination : String
 
       def initialize(@source : String, @destination : String)
+      end
+    end
+
+    # Configures commands executed around the packaging lifecycle.
+    class Actions
+      include JSON::Serializable
+      include JSON::Serializable::Strict
+
+      @[JSON::Field(key: "pre-packaging", description: "Argument-array commands run before file collection")]
+      property pre_packaging : Array(Array(String)) = [] of Array(String)
+      @[JSON::Field(key: "post-packaging", description: "Argument-array commands run after artifacts and checksums")]
+      property post_packaging : Array(Array(String)) = [] of Array(String)
+
+      def initialize
       end
     end
 

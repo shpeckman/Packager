@@ -12,7 +12,7 @@ module Packager
     getter manifest : Manifest
     getter root : String
 
-    def initialize(project : String, config : String? = nil, output : String = "dist", formats : Array(String)? = nil)
+    def initialize(project : String, config : String? = nil, output : String = "dist", formats : Array(String)? = nil, @stdout : IO = STDOUT, @stderr : IO = STDERR)
       @root = File.realpath(project)
       raise Error.new("project is not a directory: #{project}") unless File.directory?(@root)
       config_path = File.expand_path(config || "packager.json", @root)
@@ -31,13 +31,16 @@ module Packager
 
     # Builds every selected format and writes SHA-256 sidecar files.
     def build : Array(Artifact)
+      runner = ActionRunner.new(@root, @manifest, @output, @formats, @stdout, @stderr)
+      Dir.mkdir_p(@output)
+      runner.run("pre-packaging", @manifest.actions.pre_packaging)
+
       stager = Stager.new(@root, @manifest, @output)
       stager.collect
-      Dir.mkdir_p(@output)
       workspace = File.join(Dir.tempdir, "packager-#{Random::Secure.hex(12)}")
       staging = File.join(workspace, "root")
       Dir.mkdir(workspace, 0o700)
-      begin
+      artifacts = begin
         Dir.mkdir_p(staging)
         stager.stage(staging)
         @formats.map do |format|
@@ -48,6 +51,8 @@ module Packager
       ensure
         FileUtils.rm_rf(workspace)
       end
+      runner.run("post-packaging", @manifest.actions.post_packaging, artifacts)
+      artifacts
     end
 
     private def parse_manifest(path : String) : Manifest

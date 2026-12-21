@@ -29,6 +29,15 @@ module Packager
       mapping = dependencies["properties"].as_h["files"].as_h["items"].as_h
       mapping["additionalProperties"] = JSON::Any.new(false)
 
+      actions = properties["actions"].as_h
+      actions["additionalProperties"] = JSON::Any.new(false)
+      actions.delete("required")
+      actions["properties"].as_h.each_value do |commands|
+        command = commands.as_h["items"].as_h
+        command["minItems"] = JSON::Any.new(1_i64)
+        command["items"].as_h["minLength"] = JSON::Any.new(1_i64)
+      end
+
       installer = properties["installer"].as_h
       installer["additionalProperties"] = JSON::Any.new(false)
       installer.delete("required")

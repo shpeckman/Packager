@@ -254,11 +254,103 @@ describe Packager do
     end
   end
 
+  it "runs actions around packaging with artifact environment" do
+    with_project do |root|
+      create_project(root)
+      Dir.mkdir_p(File.join(root, "scripts"))
+      script = File.join(root, "scripts/action.sh")
+      File.write(script, <<-SH
+        #!/bin/sh
+        set -eu
+        [ -d "$PACKAGER_OUTPUT" ]
+        printf '%s|%s|%s|%s\n' "$PACKAGER_PHASE" "$1" "$PACKAGER_NAME" "$PACKAGER_VERSION" >> "$PACKAGER_PROJECT/actions.log"
+        if [ "$PACKAGER_PHASE" = pre-packaging ]; then
+          [ -z "$PACKAGER_ARTIFACTS" ]
+          if [ "$1" = generate ]; then
+            printf 'generated\n' > "$PACKAGER_PROJECT/assets/generated.txt"
+          fi
+        else
+          [ -n "$PACKAGER_ARTIFACTS" ]
+          printf '%s\n' "$PACKAGER_ARTIFACTS" > "$PACKAGER_PROJECT/artifacts.log"
+          for artifact in $PACKAGER_ARTIFACTS; do
+            [ -f "$artifact.sha256" ]
+          done
+        fi
+        SH
+      )
+      File.chmod(script, 0o755)
+      path = File.join(root, "packager.json")
+      manifest = Packager::Manifest.from_json(File.read(path))
+      manifest.formats = ["tar.gz", "zip"]
+      manifest.actions.pre_packaging = [["scripts/action.sh", "generate"], ["scripts/action.sh", "audit"]]
+      manifest.actions.post_packaging = [["scripts/action.sh", "publish"]]
+      File.write(path, manifest.to_pretty_json + '\n')
+
+      output = IO::Memory.new
+      artifacts = Packager::Builder.new(root, stdout: output).build
+      Packager::Artifact.inspect(artifacts[0].path).entries.should contain("./assets/generated.txt")
+      File.read_lines(File.join(root, "actions.log")).should eq([
+        "pre-packaging|generate|demo|1.2.0",
+        "pre-packaging|audit|demo|1.2.0",
+        "post-packaging|publish|demo|1.2.0",
+      ])
+      File.read_lines(File.join(root, "artifacts.log")).should eq(artifacts.map(&.path))
+      output.to_s.should contain("pre-packaging action 1/2")
+      output.to_s.should contain("post-packaging action 1/1")
+    end
+  end
+
+  it "stops on action failures and preserves artifacts after post failures" do
+    with_project do |root|
+      create_project(root)
+      Dir.mkdir_p(File.join(root, "scripts"))
+      script = File.join(root, "scripts/action.sh")
+      File.write(script, <<-SH
+        #!/bin/sh
+        set -eu
+        printf '%s\n' "$1" >> "$PACKAGER_PROJECT/attempts.log"
+        if [ "$1" = fail ]; then
+          echo action-failure >&2
+          exit 23
+        fi
+        SH
+      )
+      File.chmod(script, 0o755)
+      path = File.join(root, "packager.json")
+      manifest = Packager::Manifest.from_json(File.read(path))
+      manifest.formats = ["tar.gz"]
+      manifest.actions.pre_packaging = [["scripts/action.sh", "fail"], ["scripts/action.sh", "later"]]
+      File.write(path, manifest.to_pretty_json + '\n')
+
+      errors = IO::Memory.new
+      expect_raises(Packager::Error, "pre-packaging action 1 failed with status 23") do
+        Packager::Builder.new(root, stdout: IO::Memory.new, stderr: errors).build
+      end
+      File.read_lines(File.join(root, "attempts.log")).should eq(["fail"])
+      File.exists?(File.join(root, "dist/demo-1.2.0.tar.gz")).should be_false
+      errors.to_s.should contain("action-failure")
+
+      manifest.actions.pre_packaging = [] of Array(String)
+      manifest.actions.post_packaging = [["scripts/action.sh", "fail"]]
+      File.write(path, manifest.to_pretty_json + '\n')
+      expect_raises(Packager::Error, "post-packaging action 1 failed with status 23") do
+        Packager::Builder.new(root, stdout: IO::Memory.new, stderr: errors).build
+      end
+      File.exists?(File.join(root, "dist/demo-1.2.0.tar.gz")).should be_true
+      File.exists?(File.join(root, "dist/demo-1.2.0.tar.gz.sha256")).should be_true
+
+      manifest.actions.pre_packaging = [[] of String]
+      expect_raises(Packager::Error, "actions must not contain empty commands") do
+        manifest.validate!
+      end
+    end
+  end
+
   it "builds an interactive manifest through a prompt provider" do
     prompt = FakePrompter.new(
-      ["demo", "2.0.0", "Demo package", "MIT", "bin/demo", "vendor/example", "lib/example", "/opt/demo"],
+      ["demo", "2.0.0", "Demo package", "MIT", "bin/demo", "vendor/example", "lib/example", "/opt/demo", "shards", "build", "--release", "", "scripts/sign-artifacts", "dist packages", ""],
       ["tar.gz", "run"],
-      [true, false]
+      [true, false, true, false, false]
     )
     manifest = Packager::InteractiveInit.new(prompt).manifest("default", "0.1.0")
     manifest.name.should eq("demo")
@@ -271,6 +363,8 @@ describe Packager do
     manifest.dependencies.files.map(&.source).should eq(["vendor/example"])
     manifest.dependencies.files.map(&.destination).should eq(["lib/example"])
     manifest.installer.prefix.should eq("/opt/demo")
+    manifest.actions.pre_packaging.should eq([["shards", "build", "--release"]])
+    manifest.actions.post_packaging.should eq([["scripts/sign-artifacts", "dist packages"]])
     manifest.validate!
   end
 
@@ -302,7 +396,7 @@ describe Packager do
   it "reports aggregated JSON Schema violations" do
     with_project do |root|
       create_project(root)
-      File.write(File.join(root, "packager.json"), %({"name":7,"version":"1.0.0","files":[],"formats":["bogus"]}))
+      File.write(File.join(root, "packager.json"), %({"name":7,"version":"1.0.0","files":[],"formats":["bogus"],"actions":{"pre-packaging":[[]]}}))
       error = expect_raises(Packager::Error, "invalid manifest") do
         Packager::Builder.new(root)
       end
@@ -310,6 +404,7 @@ describe Packager do
       message.should contain("/name")
       message.should contain("/files")
       message.should contain("/formats/0")
+      message.should contain("/actions/pre-packaging/0")
     end
   end
 

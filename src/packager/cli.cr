@@ -133,7 +133,7 @@ module Packager
       end
       raise Error.new("build accepts at most one project directory") if args.size > 1
       project = args[0]? || "."
-      builder = Builder.new(project, config, output, formats.empty? ? nil : formats)
+      builder = Builder.new(project, config, output, formats.empty? ? nil : formats, stdout: @stdout, stderr: @stderr)
       builder.build.each do |artifact|
         @stdout.puts("built #{artifact.path} (#{artifact.bytes} bytes)")
         @stdout.puts("sha256 #{artifact.sha256}")

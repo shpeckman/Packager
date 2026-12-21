@@ -114,7 +114,7 @@ Initialization uses gum automatically when running in a real terminal. Use `--no
 bin/packager init /path/to/project --no-interactive
 ```
 
-Interactive prompts cover metadata, artifact formats, entrypoint, dependency mappings, and installer prefix. `--name` and `--version` supply editable defaults. Existing manifests require confirmation before replacement unless `--force` is present. All other commands remain non-interactive and do not require gum.
+Interactive prompts cover metadata, artifact formats, entrypoint, dependency mappings, installer prefix, and packaging actions. `--name` and `--version` supply editable defaults. Existing manifests require confirmation before replacement unless `--force` is present. All other commands remain non-interactive and do not require gum.
 
 Artifacts and SHA-256 sidecars are written to `dist/`:
 
@@ -170,6 +170,14 @@ my-app-0.1.0.run.sha256
   },
   "installer": {
     "prefix": "/opt/my-app"
+  },
+  "actions": {
+    "pre-packaging": [
+      ["shards", "build", "--release"]
+    ],
+    "post-packaging": [
+      ["scripts/sign-artifacts", "dist"]
+    ]
   }
 }
 ```
@@ -198,6 +206,29 @@ The schema is generated from `Packager::Manifest`, with explicit constraints for
 ### Dependencies
 
 Language-neutral packaging cannot safely infer dependencies. Set `dependencies.bundle` to `true` and map each project-local file or directory explicitly. A source file maps to its exact destination; a source directory maps recursively below its destination. When `bundle` is `false`, mappings are ignored.
+
+### Packaging actions
+
+`actions.pre-packaging` and `actions.post-packaging` contain ordered argument-array commands. Each command runs once per `packager build`, directly from the project root without implicit shell interpretation. Use an explicit shell command such as `["sh", "-c", "..."]` only when shell syntax is required. Interactive initialization collects executables and arguments separately, preserving spaces without quoting rules.
+
+- Pre-packaging actions run after creating the output directory but before source collection. Generated binaries and other selected files therefore enter the package.
+- Post-packaging actions run after every selected format and SHA-256 sidecar has been written. Prefer detached signatures over modifying artifacts, which would invalidate their sidecars.
+- Standard input is closed. Standard output and error are forwarded, and every command is logged before execution.
+- The first nonzero exit stops the build. A pre-packaging failure prevents new artifact creation; a post-packaging failure leaves completed artifacts and checksums in place.
+
+Actions inherit the current environment plus these overrides:
+
+| Variable | Value |
+| --- | --- |
+| `PACKAGER_PHASE` | `pre-packaging` or `post-packaging` |
+| `PACKAGER_PROJECT` | Absolute project root |
+| `PACKAGER_OUTPUT` | Absolute artifact output directory |
+| `PACKAGER_NAME` | Manifest package name |
+| `PACKAGER_VERSION` | Manifest package version |
+| `PACKAGER_FORMATS` | Comma-separated selected formats, including CLI overrides |
+| `PACKAGER_ARTIFACTS` | Newline-separated absolute artifact paths; empty during pre-packaging |
+
+**Trust boundary:** actions execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects.
 
 ### Reproducibility
 
