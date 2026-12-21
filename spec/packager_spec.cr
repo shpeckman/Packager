@@ -1,6 +1,11 @@
 require "./spec_helper"
 
 describe Packager do
+  it "embeds the version declared in shard.yml" do
+    version = YAML.parse(File.read("shard.yml"))["version"].as_s
+    Packager::VERSION.should eq(version)
+  end
+
   it "builds reproducible archives and an installer with bundled dependencies" do
     with_project do |root|
       create_project(root)
