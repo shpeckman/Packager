@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.4.1] - 2026-12-21
+
+### Fixed
+
+- isolate Crystal cache by release version
+
 ## [0.4.0] - 2026-12-21
 
 ### Added

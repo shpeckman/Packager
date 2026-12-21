@@ -236,14 +236,14 @@ Language-neutral packaging cannot safely infer dependencies. Set `dependencies.b
 
 Actions inherit the current environment plus these overrides:
 
-| Variable | Value |
-| --- | --- |
-| `PACKAGER_PHASE` | `pre-packaging` or `post-packaging` |
-| `PACKAGER_PROJECT` | Absolute project root |
-| `PACKAGER_OUTPUT` | Absolute artifact output directory |
-| `PACKAGER_NAME` | Manifest package name |
-| `PACKAGER_VERSION` | Manifest package version |
-| `PACKAGER_FORMATS` | Comma-separated selected formats, including CLI overrides |
+| Variable             | Value                                                                 |
+|----------------------|-----------------------------------------------------------------------|
+| `PACKAGER_PHASE`     | `pre-packaging` or `post-packaging`                                   |
+| `PACKAGER_PROJECT`   | Absolute project root                                                 |
+| `PACKAGER_OUTPUT`    | Absolute artifact output directory                                    |
+| `PACKAGER_NAME`      | Manifest package name                                                 |
+| `PACKAGER_VERSION`   | Manifest package version                                              |
+| `PACKAGER_FORMATS`   | Comma-separated selected formats, including CLI overrides             |
 | `PACKAGER_ARTIFACTS` | Newline-separated absolute artifact paths; empty during pre-packaging |
 
 **Trust boundary:** actions execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects.

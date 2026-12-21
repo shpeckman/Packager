@@ -7,6 +7,8 @@ CRYSTAL ?= crystal
 INSTALL ?= install
 
 VERSION := $(shell awk '/^version:/ { print $$2; exit }' shard.yml)
+# VERSION is embedded with read_file; isolate Crystal caches by release version.
+export CRYSTAL_CACHE_DIR := $(CURDIR)/.crystal-cache/$(VERSION)
 HOST_ARCH := $(shell uname -m)
 RELEASE_ARCH := $(if $(filter amd64 x86_64,$(HOST_ARCH)),x86_64,$(if $(filter aarch64 arm64,$(HOST_ARCH)),arm64,$(HOST_ARCH)))
 
@@ -62,4 +64,4 @@ $(DISTDIR)/install.sh: install.sh
 
 clean:
 	rm -f $(BINARY)
-	rm -rf $(DISTDIR)
+	rm -rf $(DISTDIR) .crystal-cache
