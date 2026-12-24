@@ -1,3 +1,5 @@
+require "./cancellation"
+require "./temporary_directory"
 require "file_utils"
 require "random/secure"
 
@@ -25,7 +27,10 @@ module Packager
     getter platforms : Array(String)
 
     # Selects *formats* and *platforms*, or all that the manifest declares.
-    def initialize(project : String, config : String? = nil, output : String = "dist", formats : Array(String)? = nil, @stdout : IO = STDOUT, @stderr : IO = STDERR, platforms : Array(String)? = nil)
+    #
+    # Cancelling *cancellation* stops a running build, which then raises
+    # `Interrupted` and publishes nothing.
+    def initialize(project : String, config : String? = nil, output : String = "dist", formats : Array(String)? = nil, @stdout : IO = STDOUT, @stderr : IO = STDERR, platforms : Array(String)? = nil, @cancellation : Cancellation = Cancellation.new)
       @root = File.realpath(project)
       raise Error.new("project is not a directory: #{project}") unless File.directory?(@root)
       @config_path = config ? File.expand_path(config, @root) : ManifestFile.find(@root)
@@ -74,7 +79,7 @@ module Packager
     end
 
     private def runner : ActionRunner
-      ActionRunner.new(@root, @manifest, @output, @formats, @platforms, @stdout, @stderr)
+      ActionRunner.new(@root, @manifest, @output, @formats, @platforms, @stdout, @stderr, @cancellation)
     end
 
     private def select_platforms(declared : Array(String), selected : Array(String)?) : Array(String)
@@ -89,37 +94,65 @@ module Packager
       declared.select { |platform| selected.includes?(platform) }
     end
 
-    # The workspace stays inside the output directory so the stager excludes it and
-    # earlier artifacts from every pass.
+    # The workspace is in the output directory, so that publishing only renames
+    # files. It exists only between the collection of the files and the actions
+    # for the next platform: those actions may clean the output directory, and
+    # a dependency mapping may select it. Until the last platform is built, the
+    # finished artifacts wait outside the project.
     private def assemble(& : Array(Tuple(Artifact, String)), String -> Array(Artifact)) : Array(Artifact)
       workspace = File.join(@output, ".packager-#{Random::Secure.hex(12)}")
+      artifacts = File.join(workspace, "artifacts")
       pending = [] of Tuple(Artifact, String)
+      targets = @platforms.empty? ? [nil] : @platforms
+      waiting = TemporaryDirectory.create("packager-build") if targets.size > 1
       begin
-        targets = @platforms.empty? ? [nil] : @platforms
         targets.each_with_index do |platform, index|
           Dir.mkdir_p(@output)
           runner.run("pre-packaging", @manifest.actions.pre_packaging, platform: platform)
-          unless Dir.exists?(index == 0 ? @output : workspace)
+          unless Dir.exists?(@output)
             raise Error.new("a pre-packaging action removed the output directory #{@output}")
           end
           stager = Stager.new(@root, @manifest, @output)
           stager.collect
-          Dir.mkdir(workspace, 0o700) if index == 0
+          Dir.mkdir(workspace, 0o700)
           directory = File.join(workspace, platform || "package")
           staging = File.join(directory, "root")
           Dir.mkdir_p(staging)
           stager.stage(staging)
+          checkpoint
           check_machine(staging, platform) if platform
           @formats.each do |format|
             artifact, staged_path = build_format(format, platform, directory, workspace)
             write_checksum(artifact, staged_path)
             pending << {artifact, staged_path}
+            checkpoint
           end
+          next if waiting.nil? || index == targets.size - 1
+          move_files(artifacts, waiting)
+          FileUtils.rm_rf(workspace)
         end
+        move_files(waiting, artifacts) if waiting
+        checkpoint
         yield pending, workspace
+      rescue ex : Exception
+        # Ctrl-C also ends the archive tools, which looks like a failure of theirs.
+        checkpoint
+        raise ex
       ensure
         FileUtils.rm_rf(workspace)
+        TemporaryDirectory.remove(waiting, @stderr) if waiting
       end
+    end
+
+    private def move_files(source : String, target : String) : Nil
+      Dir.children(source).each { |name| FileUtils.mv(File.join(source, name), File.join(target, name)) }
+    end
+
+    # Raises `Interrupted` after a cancellation. The pause lets a signal that
+    # arrived during a long copy take effect.
+    private def checkpoint : Nil
+      sleep(1.millisecond)
+      @cancellation.check!
     end
 
     # All platforms share the working tree, so an incremental build command can
@@ -185,7 +218,7 @@ module Packager
         "--files-from=-",
         "-czf",
         destination,
-      ], chdir: staging, input: input, env: Command::ARCHIVE_ENV)
+      ], chdir: staging, input: input, env: Command::ARCHIVE_ENV, cancellation: @cancellation)
     end
 
     private def build_zip(staging : String, destination : String) : Nil
@@ -195,7 +228,7 @@ module Packager
         input << entry << '\n'
       end
       input.rewind
-      Command.run!("zip", ["-X", "-q", destination, "-@"], chdir: staging, input: input, env: Command::ARCHIVE_ENV)
+      Command.run!("zip", ["-X", "-q", destination, "-@"], chdir: staging, input: input, env: Command::ARCHIVE_ENV, cancellation: @cancellation)
     end
 
     private def staging_entries(staging : String) : Array(String)

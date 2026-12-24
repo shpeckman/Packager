@@ -66,8 +66,12 @@ main() {
   if [ "$status" -eq 22 ] && [ "$machine" = x86_64 ]; then
     # Older releases have one package, for x86_64, without the machine in its name.
     asset="Packager-${tag#v}.tar.gz"
-    echo "Not found, downloading $asset"
-    fetch --output "$work/$asset" "$base_url/$asset" || fail "could not download $base_url/$asset"
+    echo "Not available, downloading $asset"
+    fetch --output "$work/$asset" "$base_url/$asset" || {
+      # The first error may be the real one, such as a server failure.
+      cat "$work/error" >&2
+      fail "could not download $base_url/$asset"
+    }
   elif [ "$status" -ne 0 ]; then
     cat "$work/error" >&2
     fail "could not download $base_url/$asset; build from source with: make install"

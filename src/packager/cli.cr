@@ -52,14 +52,17 @@ module Packager
           @formats.concat(split(value))
         end
         options.on("--platform PLATFORM", "Build only for this platform of the manifest; repeat or comma-separate") do |value|
-          @platforms.concat(split(value))
+          platforms = split(value)
+          # An unset variable in a script must not select every platform.
+          raise Error.new("--platform requires the name of a platform") if platforms.empty?
+          @platforms.concat(platforms)
         end
         options.on("--json", "Write machine-readable JSON to stdout and logs to stderr") { @json = true }
         options.on("-h", "--help", "Show this help") { @help = true }
       end
 
-      def builder(project : String, stdout : IO, stderr : IO) : Builder
-        Builder.new(project, @config, @output, @formats.empty? ? nil : @formats, stdout: stdout, stderr: stderr, platforms: @platforms.empty? ? nil : @platforms)
+      def builder(project : String, stdout : IO, stderr : IO, cancellation : Cancellation) : Builder
+        Builder.new(project, @config, @output, @formats.empty? ? nil : @formats, stdout: stdout, stderr: stderr, platforms: @platforms.empty? ? nil : @platforms, cancellation: cancellation)
       end
 
       private def split(value : String) : Array(String)
@@ -309,8 +312,11 @@ module Packager
         return
       end
       raise Error.new("build accepts at most one project directory") if args.size > 1
-      builder = settings.builder(args[0]? || ".", log(settings.json?), @stderr)
-      Report.new(builder.manifest, builder.build).write(@stdout, settings.json?)
+      report = Cancellation.trap do |cancellation|
+        builder = settings.builder(args[0]? || ".", log(settings.json?), @stderr, cancellation)
+        Report.new(builder.manifest, builder.build)
+      end
+      report.write(@stdout, settings.json?)
     end
 
     private def ci(args : Array(String)) : Nil
@@ -332,8 +338,10 @@ module Packager
       github = GitHub.detect(@stderr)
       annotate(github) do
         log = log(settings.json?)
-        builder = settings.builder(args[0]? || ".", log, @stderr)
-        report = Report.new(builder.manifest, CI.new(builder, tag, reproducible, log).run)
+        report = Cancellation.trap do |cancellation|
+          builder = settings.builder(args[0]? || ".", log, @stderr, cancellation)
+          Report.new(builder.manifest, CI.new(builder, tag, reproducible, log).run)
+        end
         github.try(&.publish(report))
         report.write(@stdout, settings.json?)
       end

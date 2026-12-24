@@ -251,8 +251,8 @@ actions:
     - [sh, -c, './build.sh --target "$PACKAGER_PLATFORM"']
 ```
 
-- Packages are named `NAME-VERSION-PLATFORM.FORMAT`. Without `platforms`, they keep the name `NAME-VERSION.FORMAT` and nothing else changes.
-- For each platform in turn, Packager runs the pre-packaging actions, collects the files, and builds every format. Post-packaging actions run once, after all platforms. Nothing is published unless every platform succeeds.
+- Packages are named `NAME-VERSION-PLATFORM.FORMAT`. Without `platforms`, they are named `NAME-VERSION.FORMAT`.
+- For each platform in turn, Packager runs the pre-packaging actions, collects the files, and builds every format. Post-packaging actions run once, after all platforms. Nothing is published unless every platform succeeds; until then, finished packages wait in a private directory below `$TMPDIR` or `/tmp`.
 - Packager does not cross-compile. The actions must build for `$PACKAGER_PLATFORM` and replace the files of the previous platform, because all platforms share the project directory. The build fails when `entrypoint` is an ELF program for another machine; other files are not checked.
 - `--platform` builds only some of the declared platforms.
 - The `.run` installer of a platform refuses to install on other machines, even with `--force`. `--list` and `--verify` work everywhere.
