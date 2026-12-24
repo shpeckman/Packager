@@ -73,7 +73,10 @@ Action environment:
 - `PACKAGER_OUTPUT`: absolute output directory
 - `PACKAGER_NAME` and `PACKAGER_VERSION`: manifest metadata
 - `PACKAGER_FORMATS`: comma-separated selected formats
+- `PACKAGER_PLATFORMS`: comma-separated selected platforms; `PACKAGER_PLATFORM`: the one being built, empty without one and during post-packaging
 - `PACKAGER_ARTIFACTS`: newline-separated absolute artifact paths; empty during pre-packaging
+
+`platforms: [x86_64, aarch64]` (also `riscv64`) builds separate packages named `NAME-VERSION-PLATFORM.FORMAT`. Pre-actions, collection, and packaging repeat for each platform; post-actions run once. Packager does not cross-compile: pre-actions must build for `$PACKAGER_PLATFORM` and replace the previous platform's files. An ELF `entrypoint` for another machine fails the build. The `.run` installer refuses other machines. Packager 0.7.1 and older reject `platforms`.
 
 Actions execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects. Prefer detached signatures over modifying artifacts after checksum generation.
 
@@ -118,6 +121,7 @@ Workflow steps have the same trust boundary as actions.
 packager build
 packager build --format tar.gz --format run --output dist
 packager build -f tar.gz,zip --config packager.yml
+packager build --platform aarch64
 packager build --json
 packager ci --reproducible
 packager ci --tag v1.0.0

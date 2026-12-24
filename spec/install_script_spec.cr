@@ -10,14 +10,14 @@ private def write_tool(root : String, name : String, script : String) : Nil
 end
 
 # Publishes a package of *tag* whose binary prints its version, and a curl that serves it.
-private def publish(root : String, tag : String = "v1.2.3", latest : String = "https://github.com/o/r/releases/tag/v1.2.3") : String
+private def publish(root : String, tag : String = "v1.2.3", latest : String = "https://github.com/o/r/releases/tag/v1.2.3", machine : String? = "x86_64") : String
   assets = File.join(root, "assets")
   Dir.mkdir_p(File.join(root, "package/bin"))
   Dir.mkdir_p(assets)
   binary = File.join(root, "package/bin/packager")
   File.write(binary, "#!/bin/sh\necho #{tag}\n")
   File.chmod(binary, 0o755)
-  archive = "Packager-#{tag.lchop('v')}.tar.gz"
+  archive = {"Packager", tag.lchop('v'), machine}.to_a.compact.join('-') + ".tar.gz"
   Packager::Command.run!("tar", ["-czf", File.join(assets, archive), "-C", File.join(root, "package"), "bin"])
   File.write(File.join(assets, "#{archive}.sha256"), "#{Packager::Checksum.file(File.join(assets, archive))}  #{archive}\n")
 
@@ -45,7 +45,7 @@ private def publish(root : String, tag : String = "v1.2.3", latest : String = "h
       [ "$location $format" = 'yes %{url_effective}' ] && printf '%s' '#{latest}'
       exit 0
     fi
-    [ -f '#{assets}'/"${url##*/}" ] || exit 22
+    [ -f '#{assets}'/"${url##*/}" ] || { echo 'curl: (22) error: 404' >&2; exit "${FAKE_CURL_STATUS:-22}"; }
     cp '#{assets}'/"${url##*/}" "$output"
 
     SH
@@ -84,8 +84,8 @@ describe "install.sh" do
       success.should be_true
       requests(root).should eq([
         "https://github.com/shpeckman/Packager/releases/latest",
-        "https://github.com/shpeckman/Packager/releases/download/v1.2.3/Packager-1.2.3.tar.gz",
-        "https://github.com/shpeckman/Packager/releases/download/v1.2.3/Packager-1.2.3.tar.gz.sha256",
+        "https://github.com/shpeckman/Packager/releases/download/v1.2.3/Packager-1.2.3-x86_64.tar.gz",
+        "https://github.com/shpeckman/Packager/releases/download/v1.2.3/Packager-1.2.3-x86_64.tar.gz.sha256",
       ])
       Packager::Command.run!(File.join(root, "home/.local/bin/packager"), ["--version"]).should contain("v1.2.3")
       Dir.children(File.join(root, "home/.local/bin")).should eq(["packager"])
@@ -99,8 +99,41 @@ describe "install.sh" do
         "PACKAGER_TAG" => "v0.9.0", "PACKAGER_REPOSITORY" => "me/fork", "PACKAGER_BINDIR" => File.join(root, "my bin"),
       })
       success.should be_true
-      requests(root).first.should eq("https://github.com/me/fork/releases/download/v0.9.0/Packager-0.9.0.tar.gz")
+      requests(root).first.should eq("https://github.com/me/fork/releases/download/v0.9.0/Packager-0.9.0-x86_64.tar.gz")
       File.exists?(File.join(root, "my bin/packager")).should be_true
+    end
+  end
+
+  it "installs the package of another machine" do
+    with_project do |root|
+      publish(root, machine: "aarch64")
+      success, _ = install(root, {"FAKE_MACHINE" => "arm64"})
+      success.should be_true
+      requests(root)[1].should end_with("/Packager-1.2.3-aarch64.tar.gz")
+    end
+  end
+
+  it "installs older releases without the machine in the name on x86_64 only" do
+    with_project do |root|
+      publish(root, machine: nil)
+      success, output = install(root, {"FAKE_MACHINE" => "aarch64"})
+      success.should be_false
+      output.should contain("curl: (22)")
+      output.should contain("Packager-1.2.3-aarch64.tar.gz; build from source with: make install")
+      success, output = install(root)
+      success.should be_true
+      output.should_not contain("curl: (22)")
+      requests(root).last.should end_with("/Packager-1.2.3.tar.gz.sha256")
+    end
+  end
+
+  it "does not take a failed connection for an older release" do
+    with_project do |root|
+      publish(root, machine: nil)
+      success, output = install(root, {"FAKE_CURL_STATUS" => "7"})
+      success.should be_false
+      output.should contain("could not download")
+      requests(root).last.should end_with("/Packager-1.2.3-x86_64.tar.gz")
     end
   end
 
@@ -135,7 +168,7 @@ describe "install.sh" do
       publish(root, latest: "https://github.com/o/r/releases")
       {
         { {} of String => String, "could not find the latest release of shpeckman/Packager" },
-        { {"FAKE_MACHINE" => "aarch64"}, "no published package for aarch64, only for x86_64" },
+        { {"FAKE_MACHINE" => "riscv64"}, "no published package for riscv64; build from source" },
         { {"PACKAGER_TAG" => "v9.9.9"}, "could not download https://github.com/shpeckman/Packager/releases/download/v9.9.9/Packager-9.9.9.tar.gz" },
         { {"PACKAGER_DOWNLOAD_URL" => "https://example.invalid"}, "PACKAGER_DOWNLOAD_URL needs PACKAGER_TAG" },
       }.each do |environment, message|
@@ -143,6 +176,8 @@ describe "install.sh" do
         success.should be_false
         output.should contain(message)
       end
+      # Either request may have failed for the reason that matters.
+      install(root, {"PACKAGER_TAG" => "v9.9.9"})[1].scan("error: 404").size.should eq(2)
       Dir.exists?(File.join(root, "home")).should be_false
     end
   end

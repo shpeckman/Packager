@@ -4,8 +4,8 @@ module Packager
     PAYLOAD_MARKER = "__PACKAGER_PAYLOAD_BELOW__\n"
 
     # Writes the installer to *path*. *directories* and *files* are the relative
-    # paths in *payload*.
-    def self.write(path : String, payload : String, manifest : Manifest, directories : Array(String), files : Array(String)) : Nil
+    # paths in *payload*. With a *platform*, it installs only on such machines.
+    def self.write(path : String, payload : String, manifest : Manifest, directories : Array(String), files : Array(String), platform : String? = nil) : Nil
       prefix = shell_quote(manifest.installer.prefix)
       # The trailing slash keeps a path from completing the payload marker, and the
       # leading type keeps it from ending the here-document.
@@ -24,6 +24,7 @@ module Packager
 
       program=${0##*/}
       prefix=#{prefix}
+      platform=#{platform}
       mode=install
       force=false
 
@@ -166,6 +167,17 @@ module Packager
           echo "#{manifest.name} #{manifest.version}: embedded archive is valid"
           ;;
         install)
+          if [ -n "$platform" ]; then
+            machine=$(uname -m)
+            case "$machine" in
+              amd64) machine=x86_64 ;;
+              arm64) machine=aarch64 ;;
+            esac
+            if [ "$machine" != "$platform" ]; then
+              echo "$program: this package is for $platform, but this machine is $machine" >&2
+              exit 1
+            fi
+          fi
           case "$prefix" in
             /*) ;;
             *)

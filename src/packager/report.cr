@@ -29,12 +29,14 @@ module Packager
         "name"      => @name,
         "version"   => @version,
         "artifacts" => @artifacts.map do |artifact|
-          {
+          fields = {
             "format" => artifact.format,
             "path"   => artifact.path,
             "bytes"  => artifact.bytes,
             "sha256" => artifact.sha256,
           }
+          artifact.platform.try { |platform| fields["platform"] = platform }
+          fields
         end,
       }.to_pretty_json)
     end

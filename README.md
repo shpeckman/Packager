@@ -217,7 +217,7 @@ Language-neutral packaging cannot safely infer dependencies. Set `dependencies.b
 
 ### Packaging actions
 
-`actions.pre-packaging` and `actions.post-packaging` contain ordered argument-array commands. Each command runs once per `packager build` or `packager ci`, except that `packager ci --reproducible` runs pre-packaging actions twice. Commands run directly from the project root without implicit shell interpretation. Use an explicit shell command such as `["sh", "-c", "..."]` only when shell syntax is required. Interactive initialization collects executables and arguments separately, preserving spaces without quoting rules.
+`actions.pre-packaging` and `actions.post-packaging` contain ordered argument-array commands. Each command runs once per `packager build` or `packager ci`, except that `packager ci --reproducible` runs pre-packaging actions twice and [platforms](#platforms) repeat them. Commands run directly from the project root without implicit shell interpretation. Use an explicit shell command such as `["sh", "-c", "..."]` only when shell syntax is required. Interactive initialization collects executables and arguments separately, preserving spaces without quoting rules.
 
 - Pre-packaging actions run after creating the output directory but before source collection. Generated binaries and other selected files therefore enter the package.
 - Post-packaging actions run after every selected format and SHA-256 sidecar has been written. Prefer detached signatures over modifying artifacts, which would invalidate their sidecars.
@@ -234,9 +234,29 @@ Actions inherit the current environment plus these overrides:
 | `PACKAGER_NAME`      | Manifest package name                                                 |
 | `PACKAGER_VERSION`   | Manifest package version                                              |
 | `PACKAGER_FORMATS`   | Comma-separated selected formats, including CLI overrides             |
+| `PACKAGER_PLATFORMS` | Comma-separated selected platforms; empty when none are declared       |
+| `PACKAGER_PLATFORM`  | Platform being built; empty without one and during post-packaging     |
 | `PACKAGER_ARTIFACTS` | Newline-separated absolute artifact paths; empty during pre-packaging |
 
 **Trust boundary:** actions and workflow steps execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects or running their workflows.
+
+### Platforms
+
+`platforms` lists the machine architectures that get their own packages: `x86_64`, `aarch64`, and `riscv64`, named as `uname -m` prints them.
+
+```yaml
+platforms: [x86_64, aarch64]
+actions:
+  pre-packaging:
+    - [sh, -c, './build.sh --target "$PACKAGER_PLATFORM"']
+```
+
+- Packages are named `NAME-VERSION-PLATFORM.FORMAT`. Without `platforms`, they are named `NAME-VERSION.FORMAT`.
+- For each platform in turn, Packager runs the pre-packaging actions, collects the files, and builds every format. Post-packaging actions run once, after all platforms. Nothing is published unless every platform succeeds; until then, finished packages wait in a private directory below `$TMPDIR` or `/tmp`.
+- Packager does not cross-compile. The actions must build for `$PACKAGER_PLATFORM` and replace the files of the previous platform, because all platforms share the project directory. The build fails when `entrypoint` is an ELF program for another machine; other files are not checked.
+- `--platform` builds only some of the declared platforms.
+- The `.run` installer of a platform refuses to install on other machines, even with `--force`. `--list` and `--verify` work everywhere.
+- Packager 0.7.1 and older reject manifests with `platforms`.
 
 ### Workflows
 
@@ -450,6 +470,7 @@ Build selected formats and choose output location:
 ```sh
 packager build --format tar.gz --format run --output build/packages
 packager build -f tar.gz,zip
+packager build --platform aarch64
 ```
 
 Use an alternate manifest:
@@ -465,7 +486,7 @@ List the built artifacts as JSON:
 packager build --json
 ```
 
-The document holds `name`, `version`, and `artifacts` with `format`, `path`, `bytes`, and `sha256`. Action output and logs go to standard error.
+The document holds `name`, `version`, and `artifacts` with `format`, `path`, `bytes`, `sha256`, and, if the manifest declares platforms, `platform`. Action output and logs go to standard error.
 
 Run a workflow from the manifest:
 
@@ -529,7 +550,7 @@ packager ci --tag v1.2.0
 It accepts every `packager build` option and runs these steps in order:
 
 1. Validate the manifest. With `--tag`, fail unless the tag is the manifest version, with or without a leading `v`. No action has run yet.
-2. Run pre-packaging actions and build every selected format.
+2. Run pre-packaging actions and build every selected format, for each platform.
 3. Verify every artifact and its checksum sidecar.
 4. With `--reproducible`, run pre-packaging actions and packaging again, then compare SHA-256 digests. The second build is discarded.
 5. Run post-packaging actions.
