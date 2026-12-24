@@ -15,6 +15,9 @@ module Packager
       packager run --list [PROJECT] [--config PATH]
       packager hook install NAME [PROJECT] [--config PATH] [--jobs N] [--status]
       packager hook uninstall [PROJECT]
+      packager timer install NAME [PROJECT] --schedule WHEN [--config PATH] [--clean] [--revision REV] [--jobs N] [--status]
+      packager timer uninstall NAME [PROJECT]
+      packager timer list
       packager schema [--output PATH]
       packager skill
       packager inspect ARTIFACT [--json]
@@ -71,6 +74,11 @@ module Packager
       def register(options : OptionParser) : Nil
         options.on("--list", "List the workflows in the manifest") { @list = true }
         options.on("--dry-run", "Show the steps without running them") { @dry_run = true }
+        register_unattended(options)
+      end
+
+      # Registers the options that a timer accepts too.
+      def register_unattended(options : OptionParser) : Nil
         options.on("--clean", "Run in a temporary checkout of the last commit") { @revision ||= "HEAD" }
         options.on("--revision REV", "Run in a temporary checkout of REV; implies --clean") { |value| @revision = value }
         register_common(options)
@@ -112,6 +120,26 @@ module Packager
         arguments << "--jobs" << @jobs.to_s if @jobs > 1
         arguments << "--status" if @status
         arguments
+      end
+
+      # Returns the arguments that `#register_unattended` parses back to the
+      # same options for *project* from any working directory.
+      def unattended_arguments(project : String) : Array(String)
+        if revision = @revision
+          return ["--revision", revision] + common_arguments(project)
+        end
+        arguments = [] of String
+        # Without a checkout the manifest may be outside the repository, or there may be none.
+        @config.try { |path| arguments << "--config" << File.expand_path(path, File.realpath(project)) }
+        arguments << "--jobs" << @jobs.to_s if @jobs > 1
+        arguments
+      end
+
+      # Returns the repository whose commit gets the status, or `nil` without `--status`.
+      def status_repository(project : String) : Repository?
+        return unless @status
+        raise Error.new("--status requires --clean or --revision, so that the status describes a commit") unless @revision
+        Repository.resolve(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub")
       end
 
       # Yields the manifest builder, the environment changes for the steps and
@@ -159,6 +187,8 @@ module Packager
         workflow(args)
       when "hook"
         hook(args)
+      when "timer"
+        timer(args)
       when "schema"
         schema(args)
       when "skill"
@@ -318,11 +348,10 @@ module Packager
         raise Error.new("run requires a workflow name; use packager run --list to see the available workflows") unless settings.list? || name
         raise Error.new("run accepts at most one project directory") if args.size > 1
         project = args[0]? || "."
-        if settings.status?
-          raise Error.new("--status cannot be combined with --list or --dry-run") if settings.list? || settings.dry_run?
-          raise Error.new("--status requires --clean or --revision, so that the status describes a commit") unless settings.revision
-          repository = Repository.resolve(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub")
+        if settings.status? && (settings.list? || settings.dry_run?)
+          raise Error.new("--status cannot be combined with --list or --dry-run")
         end
+        repository = settings.status_repository(project)
         Cancellation.trap do |cancellation|
           settings.open(project, @stdout, @stderr) do |builder, environment, commit|
             if name
@@ -410,6 +439,90 @@ module Packager
       end
       raise Error.new("hook uninstall accepts at most one project directory") if args.size > 1
       @stdout.puts("removed #{PushHook.uninstall(args[0]? || ".")}")
+    end
+
+    private def timer(args : Array(String)) : Nil
+      case action = args.shift?
+      when "install"
+        install_timer(args)
+      when "uninstall"
+        uninstall_timer(args)
+      when "list"
+        list_timers(args)
+      when nil, "--help", "-h"
+        @stdout.puts("Usage: packager timer install NAME [PROJECT] --schedule WHEN [OPTIONS]\n       packager timer uninstall NAME [PROJECT]\n       packager timer list")
+      else
+        raise Error.new("unknown timer command #{action.inspect}; use packager timer install, uninstall or list")
+      end
+    end
+
+    private def install_timer(args : Array(String)) : Nil
+      settings = RunSettings.new
+      schedules = [] of String
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager timer install NAME [PROJECT] --schedule WHEN [OPTIONS]"
+        options.on("--schedule WHEN", "When to run, as a systemd calendar expression such as daily or 'Mon..Fri 09:00'") do |value|
+          schedules << value
+        end
+        settings.register_unattended(options)
+      end
+      parser.parse(args)
+      if settings.help?
+        @stdout.puts(parser)
+        return
+      end
+      name = args.shift? || raise Error.new("timer install requires a workflow name; use packager run --list to see the available workflows")
+      raise Error.new("timer install accepts at most one project directory") if args.size > 1
+      raise Error.new("timer install accepts --schedule only once") if schedules.size > 1
+      schedule = schedules.first?.presence || raise Error.new("timer install requires --schedule, for example --schedule daily")
+      project = args[0]? || "."
+      settings.status_repository(project)
+      # Reports an unknown workflow now rather than at the first run.
+      settings.open(project, @stdout, @stderr) { |builder| WorkflowPlan.new(builder.manifest.workflows, name) }
+      path = Timer.install(project, name, schedule, @packager, settings.unattended_arguments(project))
+      @stdout.puts("installed #{path}")
+      @stdout.puts("#{name} now runs on the schedule #{schedule}; packager timer list shows the next run")
+    end
+
+    private def uninstall_timer(args : Array(String)) : Nil
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager timer uninstall NAME [PROJECT]"
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      if help
+        @stdout.puts(parser)
+        return
+      end
+      name = args.shift? || raise Error.new("timer uninstall requires a workflow name; use packager timer list to see the installed timers")
+      raise Error.new("timer uninstall accepts at most one project directory") if args.size > 1
+      Timer.uninstall(args[0]? || ".", name, @stderr).each { |path| @stdout.puts("removed #{path}") }
+    end
+
+    private def list_timers(args : Array(String)) : Nil
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager timer list"
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      if help
+        @stdout.puts(parser)
+        return
+      end
+      raise Error.new("timer list accepts no arguments") unless args.empty?
+      timers = Timer.list
+      @stdout.puts("no timers are installed") if timers.empty?
+      timers.each do |timer|
+        @stdout.puts("#{timer.workflow} in #{timer.project}")
+        @stdout.puts("  schedule  #{timer.schedule}")
+        @stdout.puts("  next run  #{timer.next_run || (timer.last_run.running? ? "known after the current run" : "none")}")
+        @stdout.puts("  last run  #{timer.last_run.to_s.downcase}")
+        @stdout.puts("  unit      #{timer.unit}")
+        @stdout.puts("  note      a unit file was changed or removed after the installation; the schedule may differ") if timer.changed
+        @stdout.puts("  note      the project directory no longer exists") unless Dir.exists?(timer.project)
+      end
     end
 
     private def pre_push(args : Array(String)) : Nil
