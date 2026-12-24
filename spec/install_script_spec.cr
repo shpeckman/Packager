@@ -176,6 +176,8 @@ describe "install.sh" do
         success.should be_false
         output.should contain(message)
       end
+      # Either request may have failed for the reason that matters.
+      install(root, {"PACKAGER_TAG" => "v9.9.9"})[1].scan("error: 404").size.should eq(2)
       Dir.exists?(File.join(root, "home")).should be_false
     end
   end

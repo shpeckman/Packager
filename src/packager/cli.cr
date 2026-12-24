@@ -52,14 +52,17 @@ module Packager
           @formats.concat(split(value))
         end
         options.on("--platform PLATFORM", "Build only for this platform of the manifest; repeat or comma-separate") do |value|
-          @platforms.concat(split(value))
+          platforms = split(value)
+          # An unset variable in a script must not select every platform.
+          raise Error.new("--platform requires the name of a platform") if platforms.empty?
+          @platforms.concat(platforms)
         end
         options.on("--json", "Write machine-readable JSON to stdout and logs to stderr") { @json = true }
         options.on("-h", "--help", "Show this help") { @help = true }
       end
 
-      def builder(project : String, stdout : IO, stderr : IO) : Builder
-        Builder.new(project, @config, @output, @formats.empty? ? nil : @formats, stdout: stdout, stderr: stderr, platforms: @platforms.empty? ? nil : @platforms)
+      def builder(project : String, stdout : IO, stderr : IO, cancellation : Cancellation) : Builder
+        Builder.new(project, @config, @output, @formats.empty? ? nil : @formats, stdout: stdout, stderr: stderr, platforms: @platforms.empty? ? nil : @platforms, cancellation: cancellation)
       end
 
       private def split(value : String) : Array(String)
@@ -311,8 +314,11 @@ module Packager
         return
       end
       raise Error.new("build accepts at most one project directory") if args.size > 1
-      builder = settings.builder(args[0]? || ".", log(settings.json?), @stderr)
-      Report.new(builder.manifest, builder.build).write(@stdout, settings.json?)
+      report = Cancellation.trap do |cancellation|
+        builder = settings.builder(args[0]? || ".", log(settings.json?), @stderr, cancellation)
+        Report.new(builder.manifest, builder.build)
+      end
+      report.write(@stdout, settings.json?)
     end
 
     private def ci(args : Array(String)) : Nil
@@ -334,8 +340,10 @@ module Packager
       github = GitHub.detect(@stderr)
       annotate(github) do
         log = log(settings.json?)
-        builder = settings.builder(args[0]? || ".", log, @stderr)
-        report = Report.new(builder.manifest, CI.new(builder, tag, reproducible, log).run)
+        report = Cancellation.trap do |cancellation|
+          builder = settings.builder(args[0]? || ".", log, @stderr, cancellation)
+          Report.new(builder.manifest, CI.new(builder, tag, reproducible, log).run)
+        end
         github.try(&.publish(report))
         report.write(@stdout, settings.json?)
       end
@@ -469,10 +477,12 @@ module Packager
 
     private def install_timer(args : Array(String)) : Nil
       settings = RunSettings.new
-      schedule = ""
+      schedules = [] of String
       parser = OptionParser.new do |options|
         options.banner = "Usage: packager timer install NAME [PROJECT] --schedule WHEN [OPTIONS]"
-        options.on("--schedule WHEN", "When to run, as a systemd calendar expression such as daily or 'Mon..Fri 09:00'") { |value| schedule = value }
+        options.on("--schedule WHEN", "When to run, as a systemd calendar expression such as daily or 'Mon..Fri 09:00'") do |value|
+          schedules << value
+        end
         settings.register_unattended(options)
       end
       parser.parse(args)
@@ -482,7 +492,8 @@ module Packager
       end
       name = args.shift? || raise Error.new("timer install requires a workflow name; use packager run --list to see the available workflows")
       raise Error.new("timer install accepts at most one project directory") if args.size > 1
-      raise Error.new("timer install requires --schedule, for example --schedule daily") if schedule.blank?
+      raise Error.new("timer install accepts --schedule only once") if schedules.size > 1
+      schedule = schedules.first?.presence || raise Error.new("timer install requires --schedule, for example --schedule daily")
       project = args[0]? || "."
       settings.status_repository(project)
       # Reports an unknown workflow now rather than at the first run.
@@ -505,7 +516,7 @@ module Packager
       end
       name = args.shift? || raise Error.new("timer uninstall requires a workflow name; use packager timer list to see the installed timers")
       raise Error.new("timer uninstall accepts at most one project directory") if args.size > 1
-      Timer.uninstall(args[0]? || ".", name).each { |path| @stdout.puts("removed #{path}") }
+      Timer.uninstall(args[0]? || ".", name, @stderr).each { |path| @stdout.puts("removed #{path}") }
     end
 
     private def list_timers(args : Array(String)) : Nil
@@ -525,9 +536,11 @@ module Packager
       timers.each do |timer|
         @stdout.puts("#{timer.workflow} in #{timer.project}")
         @stdout.puts("  schedule  #{timer.schedule}")
-        @stdout.puts("  next run  #{timer.next_run || "none"}")
+        @stdout.puts("  next run  #{timer.next_run || (timer.last_run.running? ? "known after the current run" : "none")}")
         @stdout.puts("  last run  #{timer.last_run.to_s.downcase}")
         @stdout.puts("  unit      #{timer.unit}")
+        @stdout.puts("  note      a unit file was changed or removed after the installation; the schedule may differ") if timer.changed
+        @stdout.puts("  note      the project directory no longer exists") unless Dir.exists?(timer.project)
       end
     end
 

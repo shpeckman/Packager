@@ -251,8 +251,8 @@ actions:
     - [sh, -c, './build.sh --target "$PACKAGER_PLATFORM"']
 ```
 
-- Packages are named `NAME-VERSION-PLATFORM.FORMAT`. Without `platforms`, they keep the name `NAME-VERSION.FORMAT` and nothing else changes.
-- For each platform in turn, Packager runs the pre-packaging actions, collects the files, and builds every format. Post-packaging actions run once, after all platforms. Nothing is published unless every platform succeeds.
+- Packages are named `NAME-VERSION-PLATFORM.FORMAT`. Without `platforms`, they are named `NAME-VERSION.FORMAT`.
+- For each platform in turn, Packager runs the pre-packaging actions, collects the files, and builds every format. Post-packaging actions run once, after all platforms. Nothing is published unless every platform succeeds; until then, finished packages wait in a private directory below `$TMPDIR` or `/tmp`.
 - Packager does not cross-compile. The actions must build for `$PACKAGER_PLATFORM` and replace the files of the previous platform, because all platforms share the project directory. The build fails when `entrypoint` is an ELF program for another machine; other files are not checked.
 - `--platform` builds only some of the declared platforms.
 - The `.run` installer of a platform refuses to install on other machines, even with `--force`. `--list` and `--verify` work everywhere.
@@ -463,8 +463,9 @@ packager timer uninstall test path/to/project
 - `--schedule` takes a systemd calendar expression. `systemd-analyze calendar 'Mon..Fri 09:00'` shows when one runs next. Runs may start up to a minute late.
 - `--config`, `--clean`, `--revision`, `--jobs`, and `--status` work as in `packager run`. Without `--clean` or `--revision` the workflow runs in the project directory as it is at that time.
 - Each workflow of a project has at most one timer. Installing it again replaces the schedule and the options.
-- A run that was missed while the computer was off is caught up once. A run is skipped while the previous one is still going.
-- Steps get the `PATH` of the shell that installed the timer, but no other variables of that shell. Install the timer again after moving the project or `packager`, or after changing `PATH`.
+- A run that was missed while the computer was off is caught up once. A run that is due while the previous one is still going starts when that one ends.
+- Steps get the `PATH` of the shell that installed the timer, but no other variables of that shell. Install the timer again after moving `packager` or changing `PATH`.
+- The timer belongs to the path of the project. Before or after moving a project, run `packager timer uninstall` with the old path, then install the timer for the new one. The new unit has another name, so secrets have to be added again. `packager timer list` points out timers whose project is missing.
 - Pass secrets with `systemctl --user edit UNIT.service`, where `UNIT.timer` is the unit that `packager timer list` shows. Add a `[Service]` section with `EnvironmentFile=/path/to/file`, and make that file readable only by you. `timer uninstall` keeps this addition.
 - `journalctl --user -u UNIT.service` shows the output.
 - User timers run only while you are logged in, unless you enable lingering with `loginctl enable-linger`.

@@ -18,11 +18,11 @@ private def read_entry(archive : String, entry : String) : String
   Packager::Command.run!("tar", ["-xzOf", archive, "./#{entry}"])
 end
 
-# Writes an executable that has only the ELF header of an x86_64 program.
-private def write_elf(path : String) : Nil
+# Writes an executable that has only the ELF header of a program for *machine*.
+private def write_elf(path : String, machine : UInt8 = 62_u8, bits : Int32 = 64) : Nil
   header = Bytes.new(64)
-  Bytes[0x7f, 0x45, 0x4c, 0x46, 2, 1, 1].copy_to(header)
-  header[18] = 62
+  Bytes[0x7f, 0x45, 0x4c, 0x46, bits == 64 ? 2 : 1, 1, 1].copy_to(header)
+  header[18] = machine
   File.write(path, header)
   File.chmod(path, 0o755)
 end
@@ -43,7 +43,7 @@ describe "platforms" do
       create_platform_project(
         root,
         pre: %(printf '%s of %s' "$PACKAGER_PLATFORM" "$PACKAGER_PLATFORMS" > assets/platform.txt),
-        post: %(printf '%s|%s|%s' "$PACKAGER_PLATFORM" "$PACKAGER_PLATFORMS" "$PACKAGER_ARTIFACTS" > post.txt),
+        post: %(printf '%s|%s|%s' "$PACKAGER_PLATFORM" "$PACKAGER_PLATFORMS" "$PACKAGER_ARTIFACTS" >> post.txt),
         formats: ["tar.gz", "zip"]
       )
       status, output, errors = run_cli(["build", root, "--json"])
@@ -73,6 +73,67 @@ describe "platforms" do
       entries = Packager::Artifact.inspect(File.join(root, "dist/demo-1.2.0-aarch64.tar.gz")).entries
       entries.any?(&.includes?("dist")).should be_false
       entries.any?(&.includes?("bin/demo")).should be_true
+    end
+  end
+
+  it "never packages its own workspace" do
+    with_project do |root|
+      create_platform_project(root)
+      Dir.mkdir_p(File.join(root, "build"))
+      File.write(File.join(root, "build/x"), "x")
+      path = File.join(root, "packager.json")
+      manifest = Packager::Manifest.from_json(File.read(path))
+      manifest.dependencies.bundle = true
+      manifest.dependencies.files << Packager::Manifest::Mapping.new("build", "share/build")
+      File.write(path, manifest.to_pretty_json + '\n')
+      File.symlink(".", File.join(root, "link"))
+      {"build/packages", "link/assets/out"}.each do |output|
+        run_cli(["build", root, "--output", output])[0].should eq(0)
+        lists = {"x86_64", "aarch64"}.map do |platform|
+          Packager::Artifact.inspect(File.join(root, output, "demo-1.2.0-#{platform}.tar.gz")).entries
+        end
+        lists[1].should eq(lists[0])
+        lists[1].any?(&.includes?("demo-1.2.0")).should be_false
+        FileUtils.rm_rf(File.join(root, output))
+      end
+    end
+  end
+
+  it "lets the actions clean the output directory" do
+    {"rm -rf dist; mkdir -p dist", "find dist -mindepth 1 -delete", "find dist -type f -delete"}.each do |clean|
+      with_project do |root|
+        create_platform_project(root, pre: %(#{clean}; echo "$PACKAGER_PLATFORM" > assets/platform.txt), formats: ["tar.gz", "run"])
+        status, _, errors = run_cli(["build", root])
+        errors.should eq("")
+        status.should eq(0)
+        packages(root).size.should eq(4)
+        {"x86_64", "aarch64"}.each do |platform|
+          read_entry(File.join(root, "dist/demo-1.2.0-#{platform}.tar.gz"), "assets/platform.txt").strip.should eq(platform)
+          Packager::Artifact.verify(File.join(root, "dist/demo-1.2.0-#{platform}.run"), require_checksum: true)
+        end
+      end
+    end
+  end
+
+  it "stops the action and leaves nothing behind when it is interrupted" do
+    with_project do |root|
+      create_platform_project(root, pre: %(test "$PACKAGER_PLATFORM" = x86_64 || { touch reached; sleep 30; }))
+      temporary = File.join(root, "tmp")
+      Dir.mkdir(temporary)
+      cancellation = Packager::Cancellation.new
+      spawn do
+        until File.exists?(File.join(root, "reached"))
+          sleep(10.milliseconds)
+        end
+        cancellation.cancel(Signal::TERM)
+      end
+      with_environment({"TMPDIR" => temporary}) do
+        builder = Packager::Builder.new(root, stdout: IO::Memory.new, stderr: IO::Memory.new, cancellation: cancellation)
+        elapsed = Time.measure { expect_raises(Packager::Interrupted) { builder.build } }
+        elapsed.should be < 10.seconds
+      end
+      Dir.children(temporary).should be_empty
+      Dir.children(File.join(root, "dist")).should be_empty
     end
   end
 
@@ -127,18 +188,21 @@ describe "platforms" do
       Dir.children(File.join(root, "dist")).should be_empty
       run_cli(["build", root, "--platform", "x86_64"])[0].should eq(0)
       packages(root).should eq(["demo-1.2.0-x86_64.tar.gz"])
+      write_elf(File.join(root, "bin/demo"), 3_u8, bits: 32)
+      status, _, errors = run_cli(["build", root, "--platform", "x86_64"])
+      status.should eq(1)
+      errors.should contain("was built for 32-bit ELF machine 3, not for x86_64")
     end
   end
 
   it "reads the machine of ELF files only" do
     with_project do |root|
       path = File.join(root, "file")
-      write_elf(path)
-      Packager::Elf.platform(path).should eq("x86_64")
-      header = File.open(path, &.getb_to_end)
-      header[4] = 1
-      header[18] = 3
-      File.write(path, header)
+      {62_u8 => "x86_64", 183_u8 => "aarch64", 243_u8 => "riscv64", 22_u8 => "64-bit ELF machine 22"}.each do |machine, platform|
+        write_elf(path, machine)
+        Packager::Elf.platform(path).should eq(platform)
+      end
+      write_elf(path, 3_u8, bits: 32)
       Packager::Elf.platform(path).should eq("32-bit ELF machine 3")
       {"", "\x7fELF", "#!/bin/sh\necho a longer script\n"}.each do |content|
         File.write(path, content)
@@ -155,6 +219,8 @@ describe "platforms" do
       {
         "s390x"         => %(the manifest does not declare the platform "s390x"; choose x86_64, aarch64, riscv64),
         "x86_64,x86_64" => "platforms must not contain duplicates",
+        ""              => "--platform requires the name of a platform",
+        ","             => "--platform requires the name of a platform",
       }.each do |selection, message|
         status, _, errors = run_cli(["build", root, "--platform", selection])
         status.should eq(1)
