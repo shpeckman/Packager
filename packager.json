@@ -20,6 +20,11 @@
     "dist/**"
   ],
   "entrypoint": "bin/packager",
+  "actions": {
+    "pre-packaging": [
+      ["make", "build"]
+    ]
+  },
   "dependencies": {
     "bundle": false,
     "files": []
