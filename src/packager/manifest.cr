@@ -18,6 +18,8 @@ module Packager
     property license : String = ""
     @[JSON::Field(description: "Artifact formats to build")]
     property formats : Array(String) = ["tar.gz"]
+    @[JSON::Field(ignore_serialize: platforms.empty?, description: "Machine architectures to build separate packages for, as printed by uname -m")]
+    property platforms : Array(String) = [] of String
     @[JSON::Field(description: "Project-relative source glob patterns")]
     property files : Array(String) = [] of String
     @[JSON::Field(description: "Project-relative glob patterns to omit")]
@@ -52,6 +54,12 @@ module Packager
       if @formats.uniq.size != @formats.size
         raise Error.new("formats must not contain duplicates")
       end
+      @platforms.each do |platform|
+        unless Builder::PLATFORMS.includes?(platform)
+          raise Error.new("unsupported platform #{platform.inspect}; choose #{Builder::PLATFORMS.join(", ")}")
+        end
+      end
+      raise Error.new("platforms must not contain duplicates") if @platforms.uniq.size != @platforms.size
 
       @files.each { |pattern| validate_source_pattern!(pattern) }
       @excludes.each { |pattern| validate_source_pattern!(pattern) }

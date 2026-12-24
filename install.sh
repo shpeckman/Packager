@@ -39,8 +39,9 @@ main() {
 
   [ "$(uname -s)" = Linux ] || fail "unsupported operating system: $(uname -s)"
   case $(uname -m) in
-    x86_64|amd64) ;;
-    *) fail "no published package for $(uname -m), only for x86_64; build from source with: make install" ;;
+    x86_64|amd64) machine=x86_64 ;;
+    aarch64|arm64) machine=aarch64 ;;
+    *) fail "no published package for $(uname -m); build from source with: make install" ;;
   esac
 
   for tool in curl tar sha256sum install awk mktemp; do
@@ -53,16 +54,25 @@ main() {
     tag=$(latest_tag) || fail "could not find the latest release of $repository"
   fi
   base_url=${PACKAGER_DOWNLOAD_URL:-"https://github.com/$repository/releases/download/$tag"}
-  asset="Packager-${tag#v}.tar.gz"
+  asset="Packager-${tag#v}-$machine.tar.gz"
 
   trap cleanup EXIT
   trap 'exit 1' HUP INT TERM
   work=$(mktemp -d "${TMPDIR:-/tmp}/packager-install.XXXXXXXX")
 
   echo "Downloading $asset"
-  for file in "$asset" "$asset.sha256"; do
-    fetch --output "$work/$file" "$base_url/$file" || fail "could not download $base_url/$file"
-  done
+  status=0
+  fetch --output "$work/$asset" "$base_url/$asset" 2>"$work/error" || status=$?
+  if [ "$status" -eq 22 ] && [ "$machine" = x86_64 ]; then
+    # Older releases have one package, for x86_64, without the machine in its name.
+    asset="Packager-${tag#v}.tar.gz"
+    echo "Not found, downloading $asset"
+    fetch --output "$work/$asset" "$base_url/$asset" || fail "could not download $base_url/$asset"
+  elif [ "$status" -ne 0 ]; then
+    cat "$work/error" >&2
+    fail "could not download $base_url/$asset; build from source with: make install"
+  fi
+  fetch --output "$work/$asset.sha256" "$base_url/$asset.sha256" || fail "could not download $base_url/$asset.sha256"
   (cd "$work" && sha256sum --check "$asset.sha256") || fail "archive checksum verification failed"
 
   mkdir "$work/package"
@@ -80,7 +90,7 @@ $missing"
   "$binary" --version >/dev/null 2>&1 || fail "downloaded binary cannot run on this host"
 
   [ ! -d "$bindir/packager" ] || fail "a directory is in the place of the program: $bindir/packager"
-install -d "$bindir"
+  install -d "$bindir"
   staging="$bindir/.packager.tmp.$$"
   install -m 0755 "$binary" "$staging"
   mv -f "$staging" "$bindir/packager"

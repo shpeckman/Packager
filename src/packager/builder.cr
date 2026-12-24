@@ -4,17 +4,28 @@ require "random/secure"
 module Packager
   # Builds deterministic archives and Linux installers from a project manifest.
   class Builder
-    FORMATS           = ["tar.gz", "zip", "run"]
+    FORMATS = ["tar.gz", "zip", "run"]
+    # Names as printed by `uname -m`. Each runs only on machines of that name,
+    # unlike `i686` or `armv7l`.
+    PLATFORMS         = ["x86_64", "aarch64", "riscv64"]
     REPRODUCIBLE_TIME = Time.unix(946684800)
 
-    record Artifact, format : String, path : String, bytes : Int64, sha256 : String
+    # A built package; *platform* is `nil` when the manifest declares no platforms.
+    record Artifact, format : String, path : String, bytes : Int64, sha256 : String, platform : String? = nil do
+      # Returns the format, preceded by the platform if there is one.
+      def label : String
+        platform ? "#{platform} #{format}" : format
+      end
+    end
 
     getter manifest : Manifest
     getter root : String
     getter config_path : String
     getter formats : Array(String)
+    getter platforms : Array(String)
 
-    def initialize(project : String, config : String? = nil, output : String = "dist", formats : Array(String)? = nil, @stdout : IO = STDOUT, @stderr : IO = STDERR)
+    # Selects *formats* and *platforms*, or all that the manifest declares.
+    def initialize(project : String, config : String? = nil, output : String = "dist", formats : Array(String)? = nil, @stdout : IO = STDOUT, @stderr : IO = STDERR, platforms : Array(String)? = nil)
       @root = File.realpath(project)
       raise Error.new("project is not a directory: #{project}") unless File.directory?(@root)
       @config_path = config ? File.expand_path(config, @root) : ManifestFile.find(@root)
@@ -24,6 +35,7 @@ module Packager
       @manifest = ManifestFile.load(@config_path)
       @formats = formats || @manifest.formats
       validate_formats!
+      @platforms = select_platforms(@manifest.platforms, platforms)
       @output = File.expand_path(output, @root)
       if Path[@output].normalize.to_s == @root
         raise Error.new("output directory must not be the project root")
@@ -32,23 +44,16 @@ module Packager
 
     # Builds every selected format and writes SHA-256 sidecar files.
     #
-    # Runs pre-packaging actions first and post-packaging actions last.
+    # Runs pre-packaging actions before packaging each platform and post-packaging actions last.
     def build : Array(Artifact)
-      prepare
       artifacts = package
       finish(artifacts)
       artifacts
     end
 
-    # Creates the output directory and runs the pre-packaging actions.
-    def prepare : Nil
-      Dir.mkdir_p(@output)
-      runner.run("pre-packaging", @manifest.actions.pre_packaging)
-    end
-
-    # Writes every selected format and its SHA-256 sidecar to the output directory.
+    # Runs the pre-packaging actions and writes every selected format and its SHA-256 sidecar to the output directory.
     #
-    # Runs no actions, call `#prepare` first.
+    # Publishes nothing unless every platform and format succeeds.
     def package : Array(Artifact)
       assemble do |pending, workspace|
         publish(pending, workspace)
@@ -61,38 +66,69 @@ module Packager
       runner.run("post-packaging", @manifest.actions.post_packaging, artifacts)
     end
 
-    # Repeats `#prepare` and packaging, and returns the resulting artifacts without publishing them.
+    # Repeats `#package` and returns the resulting artifacts without publishing them.
     #
     # Each returned path names the published artifact, while the size and hash describe the discarded rebuild.
     def rebuild : Array(Artifact)
-      prepare
       assemble { |pending, _| pending.map { |entry| entry[0] } }
     end
 
     private def runner : ActionRunner
-      ActionRunner.new(@root, @manifest, @output, @formats, @stdout, @stderr)
+      ActionRunner.new(@root, @manifest, @output, @formats, @platforms, @stdout, @stderr)
+    end
+
+    private def select_platforms(declared : Array(String), selected : Array(String)?) : Array(String)
+      return declared unless selected
+      raise Error.new("cannot select a platform: the manifest declares no platforms") if declared.empty?
+      selected.each do |platform|
+        unless declared.includes?(platform)
+          raise Error.new("the manifest does not declare the platform #{platform.inspect}; choose #{declared.join(", ")}")
+        end
+      end
+      raise Error.new("platforms must not contain duplicates") if selected.uniq.size != selected.size
+      declared.select { |platform| selected.includes?(platform) }
     end
 
     # The workspace stays inside the output directory so the stager excludes it and
     # earlier artifacts from every pass.
     private def assemble(& : Array(Tuple(Artifact, String)), String -> Array(Artifact)) : Array(Artifact)
-      stager = Stager.new(@root, @manifest, @output)
-      stager.collect
       workspace = File.join(@output, ".packager-#{Random::Secure.hex(12)}")
-      staging = File.join(workspace, "root")
-      Dir.mkdir(workspace, 0o700)
+      pending = [] of Tuple(Artifact, String)
       begin
-        Dir.mkdir_p(staging)
-        stager.stage(staging)
-        pending = @formats.map do |format|
-          artifact, staged_path = build_format(format, staging, workspace)
-          write_checksum(artifact, staged_path)
-          {artifact, staged_path}
+        targets = @platforms.empty? ? [nil] : @platforms
+        targets.each_with_index do |platform, index|
+          Dir.mkdir_p(@output)
+          runner.run("pre-packaging", @manifest.actions.pre_packaging, platform: platform)
+          unless Dir.exists?(index == 0 ? @output : workspace)
+            raise Error.new("a pre-packaging action removed the output directory #{@output}")
+          end
+          stager = Stager.new(@root, @manifest, @output)
+          stager.collect
+          Dir.mkdir(workspace, 0o700) if index == 0
+          directory = File.join(workspace, platform || "package")
+          staging = File.join(directory, "root")
+          Dir.mkdir_p(staging)
+          stager.stage(staging)
+          check_machine(staging, platform) if platform
+          @formats.each do |format|
+            artifact, staged_path = build_format(format, platform, directory, workspace)
+            write_checksum(artifact, staged_path)
+            pending << {artifact, staged_path}
+          end
         end
         yield pending, workspace
       ensure
         FileUtils.rm_rf(workspace)
       end
+    end
+
+    # All platforms share the working tree, so an incremental build command can
+    # leave the program of the previous platform in place.
+    private def check_machine(staging : String, platform : String) : Nil
+      return unless entrypoint = @manifest.entrypoint
+      machine = Elf.platform(File.join(staging, entrypoint))
+      return if machine.nil? || machine == platform
+      raise Error.new("the entrypoint #{entrypoint} was built for #{machine}, not for #{platform}; a pre-packaging action must build it for $PACKAGER_PLATFORM")
     end
 
     private def validate_formats! : Nil
@@ -107,8 +143,9 @@ module Packager
       end
     end
 
-    private def build_format(format : String, staging : String, workspace : String) : Tuple(Artifact, String)
-      basename = "#{@manifest.name}-#{@manifest.version}.#{format}"
+    private def build_format(format : String, platform : String?, directory : String, workspace : String) : Tuple(Artifact, String)
+      staging = File.join(directory, "root")
+      basename = {@manifest.name, @manifest.version, platform}.to_a.compact.join('-') + ".#{format}"
       destination = File.join(@output, basename)
       staged_path = File.join(workspace, "artifacts", basename)
       Dir.mkdir_p(File.dirname(staged_path))
@@ -118,14 +155,14 @@ module Packager
       when "zip"
         build_zip(staging, staged_path)
       when "run"
-        payload = File.join(workspace, "payload.tar.gz")
+        payload = File.join(directory, "payload.tar.gz")
         directories, files = staging_entries(staging).partition { |entry| File.directory?(File.join(staging, entry)) }
         build_tar(staging, payload, files)
-        Installer.write(staged_path, payload, @manifest, directories, files)
+        Installer.write(staged_path, payload, @manifest, directories, files, platform)
       else
         raise Error.new("unsupported format: #{format}")
       end
-      artifact = Artifact.new(format, destination, File.size(staged_path), Checksum.file(staged_path))
+      artifact = Artifact.new(format, destination, File.size(staged_path), Checksum.file(staged_path), platform)
       {artifact, staged_path}
     end
 

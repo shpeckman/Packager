@@ -9,7 +9,6 @@ module Packager
     # Raises `Error` on the first failed check. Artifacts written before the failure stay in the output directory.
     def run : Array(Builder::Artifact)
       check_tag
-      @builder.prepare
       artifacts = @builder.package
       verify(artifacts)
       check_reproducible(artifacts) if @reproducible
@@ -40,9 +39,9 @@ module Packager
         published = File.file?(artifact.path) ? Checksum.file(artifact.path) : "missing"
         next if published == artifact.sha256 && repeat.sha256 == artifact.sha256
         if published == artifact.sha256
-          "  - #{artifact.format}: first #{artifact.sha256}, second #{repeat.sha256}"
+          "  - #{artifact.label}: first #{artifact.sha256}, second #{repeat.sha256}"
         else
-          "  - #{artifact.format}: published artifact changed during the rebuild: expected #{artifact.sha256}, got #{published}"
+          "  - #{artifact.label}: published artifact changed during the rebuild: expected #{artifact.sha256}, got #{published}"
         end
       end
       unless differences.empty?

@@ -20,6 +20,9 @@ module Packager
       formats["items"] = JSON.parse({type: "string", enum: Builder::FORMATS}.to_json)
       formats["minItems"] = JSON::Any.new(1_i64)
       formats["uniqueItems"] = JSON::Any.new(true)
+      platforms = properties["platforms"].as_h
+      platforms["items"] = JSON.parse({type: "string", enum: Builder::PLATFORMS}.to_json)
+      platforms["uniqueItems"] = JSON::Any.new(true)
       constrain_patterns(properties["files"], min_items: true)
       constrain_patterns(properties["excludes"])
 

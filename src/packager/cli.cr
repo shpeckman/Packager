@@ -9,7 +9,7 @@ module Packager
     Usage:
       packager init [PROJECT] [--name NAME] [--version VERSION] [--[no-]interactive] [--force]
       packager check [PROJECT] [--config PATH]
-      packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--json]
+      packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--platform PLATFORM] [--json]
       packager ci [PROJECT] [--tag TAG] [--reproducible] [BUILD OPTIONS]
       packager run NAME [PROJECT] [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N] [--status]
       packager run --list [PROJECT] [--config PATH]
@@ -43,19 +43,27 @@ module Packager
       @config : String? = nil
       @output = "dist"
       @formats = [] of String
+      @platforms = [] of String
 
       def register(options : OptionParser) : Nil
         options.on("--config PATH", "Manifest path relative to the project") { |value| @config = value }
         options.on("--output DIR", "Output directory relative to the project") { |value| @output = value }
         options.on("-f FORMAT", "--format FORMAT", "Build only this format; repeat or comma-separate") do |value|
-          @formats.concat(value.split(',').map(&.strip).reject(&.empty?))
+          @formats.concat(split(value))
+        end
+        options.on("--platform PLATFORM", "Build only for this platform of the manifest; repeat or comma-separate") do |value|
+          @platforms.concat(split(value))
         end
         options.on("--json", "Write machine-readable JSON to stdout and logs to stderr") { @json = true }
         options.on("-h", "--help", "Show this help") { @help = true }
       end
 
       def builder(project : String, stdout : IO, stderr : IO) : Builder
-        Builder.new(project, @config, @output, @formats.empty? ? nil : @formats, stdout: stdout, stderr: stderr)
+        Builder.new(project, @config, @output, @formats.empty? ? nil : @formats, stdout: stdout, stderr: stderr, platforms: @platforms.empty? ? nil : @platforms)
+      end
+
+      private def split(value : String) : Array(String)
+        value.split(',').map(&.strip).reject(&.empty?)
       end
     end
 
@@ -286,12 +294,13 @@ module Packager
       @stdout.puts("valid: #{builder.config_path}")
       @stdout.puts("package: #{builder.manifest.name} #{builder.manifest.version}")
       @stdout.puts("formats: #{builder.formats.join(", ")}")
+      @stdout.puts("platforms: #{builder.platforms.join(", ")}") unless builder.platforms.empty?
     end
 
     private def build(args : Array(String)) : Nil
       settings = BuildSettings.new
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--json]"
+        options.banner = "Usage: packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--platform PLATFORM] [--json]"
         settings.register(options)
       end
       parser.parse(args)
@@ -309,7 +318,7 @@ module Packager
       tag : String? = nil
       reproducible = false
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager ci [PROJECT] [--tag TAG] [--reproducible] [--config PATH] [--output DIR] [--format FORMAT] [--json]"
+        options.banner = "Usage: packager ci [PROJECT] [--tag TAG] [--reproducible] [--config PATH] [--output DIR] [--format FORMAT] [--platform PLATFORM] [--json]"
         options.on("--tag TAG", "Fail unless TAG is the manifest version, with or without a leading v") { |value| tag = value }
         options.on("--reproducible", "Build twice and fail when the artifacts differ") { reproducible = true }
         settings.register(options)
