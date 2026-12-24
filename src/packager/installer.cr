@@ -3,8 +3,16 @@ module Packager
   module Installer
     PAYLOAD_MARKER = "__PACKAGER_PAYLOAD_BELOW__\n"
 
-    def self.write(path : String, payload : String, manifest : Manifest) : Nil
+    # Writes the installer to *path*. *directories* and *files* are the relative
+    # paths in *payload*.
+    def self.write(path : String, payload : String, manifest : Manifest, directories : Array(String), files : Array(String)) : Nil
       prefix = shell_quote(manifest.installer.prefix)
+      # The trailing slash keeps a path from completing the payload marker, and the
+      # leading type keeps it from ending the here-document.
+      entries = String.build do |list|
+        directories.each { |entry| list << "d " << entry << "/\n" }
+        files.each { |entry| list << "f " << entry << "/\n" }
+      end.chomp
       script = <<-SCRIPT
       #!/bin/sh
       set -eu
@@ -17,15 +25,17 @@ module Packager
       program=${0##*/}
       prefix=#{prefix}
       mode=install
+      force=false
 
       usage() {
         cat <<EOF
-      Usage: $program [--prefix DIRECTORY]
+      Usage: $program [--prefix DIRECTORY] [--force]
              $program --list
              $program --verify
 
       Install #{manifest.name} #{manifest.version}.
         --prefix DIRECTORY  Override the configured absolute installation prefix
+        --force             Replace existing files
         --list              List packaged files without installing
         --verify            Verify the embedded archive without installing
         --help              Show this help
@@ -41,6 +51,10 @@ module Packager
             fi
             prefix=$2
             shift 2
+            ;;
+          --force)
+            force=true
+            shift
             ;;
           --list)
             mode=list
@@ -66,11 +80,18 @@ module Packager
         tail -n +__PAYLOAD_LINE__ "$0"
       }
 
+      # Prints "d PATH/" for each packaged directory and "f PATH/" for each file.
+      entries() {
+        cat <<'__PACKAGER_ENTRIES_END__'
+      #{entries}
+      __PACKAGER_ENTRIES_END__
+      }
+
       check_destination() {
         relative=$1
         case "$relative" in
           ""|.|..|/*|../*|*/../*|*/..)
-            echo "$program: unsafe archive path: $relative" >&2
+            printf '%s\n' "$program: unsafe archive path: $relative" >&2
             exit 1
             ;;
         esac
@@ -84,12 +105,25 @@ module Packager
           esac
           current=$current/$component
           if [ -L "$current" ]; then
-            echo "$program: destination contains a symbolic link: $current" >&2
+            printf '%s\n' "$program: destination contains a symbolic link: $current" >&2
             exit 1
           fi
         done
         set +f
         IFS=$old_ifs
+      }
+
+      # Fails when a file would take the place of a directory, and adds an existing
+      # file that the entry would replace to the conflicts.
+      check_conflict() {
+        existing=$prefix/$2
+        if [ "$1" = f ] && [ -d "$existing" ]; then
+          printf '%s\n' "$program: a directory is in the place of a packaged file: $existing" >&2
+          exit 1
+        fi
+        if [ -e "$existing" ] && [ ! -d "$existing" ]; then
+          printf '  %s\n' "$existing" >> "$work/conflicts"
+        fi
       }
 
       case "$mode" in
@@ -114,21 +148,32 @@ module Packager
           fi
           trap 'rm -rf "$work"' EXIT
           trap 'exit 1' HUP INT TERM
-          if ! payload | tar -tzf - > "$work/listing"; then
+          if ! payload | tar -tzf - >/dev/null; then
             echo "$program: embedded archive is invalid; installation aborted" >&2
-            exit 1
-          fi
-          while IFS= read -r entry; do
-            relative=${entry#./}
-            relative=${relative%/}
-            check_destination "$relative"
-          done < "$work/listing"
-          if ! mkdir -p "$prefix"; then
-            echo "$program: cannot create $prefix; rerun with suitable permissions" >&2
             exit 1
           fi
           if [ -L "$prefix" ]; then
             echo "$program: installation prefix must not be a symbolic link: $prefix" >&2
+            exit 1
+          fi
+          entries > "$work/entries"
+          : > "$work/conflicts"
+          while IFS= read -r entry; do
+            relative=${entry#? }
+            relative=${relative%/}
+            check_destination "$relative"
+            check_conflict "${entry%% *}" "$relative"
+          done < "$work/entries"
+          if [ "$force" = false ] && [ -s "$work/conflicts" ]; then
+            {
+              echo "$program: these files already exist:"
+              cat "$work/conflicts"
+              echo "Nothing was installed. Use --force to replace them."
+            } >&2
+            exit 1
+          fi
+          if ! mkdir -p "$prefix"; then
+            echo "$program: cannot create $prefix; rerun with suitable permissions" >&2
             exit 1
           fi
           if [ ! -w "$prefix" ]; then
@@ -146,7 +191,8 @@ module Packager
       # Crystal heredocs omit the final newline; the archive must start on a new line.
       script += '\n'
       payload_line = script.lines.size + 1
-      script = script.gsub("__PAYLOAD_LINE__", payload_line.to_s)
+      # Only the first match: a packaged path may contain the same text.
+      script = script.sub(%(tail -n +__PAYLOAD_LINE__ "$0"), %(tail -n +#{payload_line} "$0"))
       File.open(path, "w") do |output|
         output.print(script)
         File.open(payload, "r") { |input| IO.copy(input, output) }

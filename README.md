@@ -565,11 +565,14 @@ The `.run` artifact embeds the complete `tar.gz` payload. It does not need Packa
 ./my-app-1.2.0.run --list
 ./my-app-1.2.0.run
 ./my-app-1.2.0.run --prefix "$HOME/.local"
+./my-app-1.2.0.run --force
 ```
 
 The configured prefix must be absolute. Installation copies package paths below that prefix. For example, `bin/my-app` becomes `/opt/my-app/bin/my-app` with the example configuration. Use suitable privileges for system directories.
 
-Existing files at the same paths are replaced. In a prefix that several programs share, such as `/usr/local` or `~/.local`, a `README.md` or `LICENSE` at the package root would overwrite that of another program. Map such files to `share/doc/NAME/` with `dependencies.files` instead of selecting them in `files`.
+If files already exist at the same paths, the installer lists them and stops without changing anything. `--force` replaces them; installing the same package again or upgrading it needs `--force` too. A directory in the place of a packaged file always stops the installation.
+
+In a prefix that several programs share, such as `/usr/local` or `~/.local`, a `README.md` or `LICENSE` at the package root collides with that of another program. Map such files to `share/doc/NAME/` with `dependencies.files` instead of selecting them in `files`.
 
 Before modifying files, the installer verifies the embedded archive and scans every destination path. It rejects the prefix or any existing destination component that is a symbolic link. Archive-listing failures abort installation before the prefix is created. Installed file modes are `0644` and `0755`, independent of the caller's umask. Do not install into trees writable by untrusted users; pathname checks cannot eliminate concurrent filesystem replacement races.
 

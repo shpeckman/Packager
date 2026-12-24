@@ -206,6 +206,84 @@ describe Packager do
     end
   end
 
+  it "replaces existing files only with --force" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["run"])
+      installer = Packager::Builder.new(root).build.first.path
+      prefix = File.join(root, "prefix")
+      Dir.mkdir_p(File.join(prefix, "bin"))
+      File.write(File.join(prefix, "README.md"), "another program\n")
+      File.write(File.join(prefix, "bin/other"), "unrelated\n")
+
+      result = Packager::Command.run(installer, ["--prefix", prefix])
+      result.status.exit_code.should eq(1)
+      result.output.should contain("these files already exist:\n  #{prefix}/README.md\nNothing was installed.")
+      result.output.should_not contain("bin/other")
+      File.read(File.join(prefix, "README.md")).should eq("another program\n")
+      Dir.children(prefix).sort.should eq(["README.md", "bin"])
+
+      Packager::Command.run!(installer, ["--force", "--prefix", prefix])
+      File.read(File.join(prefix, "README.md")).should eq(File.read(File.join(root, "README.md")))
+      File.read(File.join(prefix, "bin/other")).should eq("unrelated\n")
+    end
+  end
+
+  it "reports files and directories in each other's place" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["run"])
+      installer = Packager::Builder.new(root).build.first.path
+
+      prefix = File.join(root, "file-for-directory")
+      Dir.mkdir_p(prefix)
+      File.write(File.join(prefix, "assets"), "a file\n")
+      expect_raises(Packager::Error, "  #{prefix}/assets\n") do
+        Packager::Command.run!(installer, ["--prefix", prefix])
+      end
+      Packager::Command.run!(installer, ["--prefix", prefix, "--force"])
+      File.file?(File.join(prefix, "assets/data.txt")).should be_true
+
+      prefix = File.join(root, "directory-for-file")
+      Dir.mkdir_p(File.join(prefix, "README.md/kept"))
+      expect_raises(Packager::Error, "a directory is in the place of a packaged file: #{prefix}/README.md") do
+        Packager::Command.run!(installer, ["--prefix", prefix, "--force"])
+      end
+      Dir.children(prefix).should eq(["README.md"])
+    end
+  end
+
+  it "checks installer paths with unusual names" do
+    with_project do |root|
+      create_project(root)
+      names = [
+        "é ü.txt", "back\\slash\\n.txt", " leading and trailing ", "$HOME `id` 'x' \"y\".txt", "-n",
+        "__PACKAGER_PAYLOAD_BELOW__", "__PACKAGER_ENTRIES_END__", "tail -n +__PAYLOAD_LINE__ \"$0\"", "star *",
+      ]
+      names.each { |name| File.write(File.join(root, "assets", name), "packaged\n") }
+      write_manifest(root, formats: ["run"])
+      installer = Packager::Builder.new(root).build.first.path
+      Packager::Artifact.verify(installer)
+      prefix = File.join(root, "prefix")
+      Packager::Command.run!(installer, ["--prefix", prefix])
+      names.each { |name| File.read(File.join(prefix, "assets", name)).should eq("packaged\n") }
+
+      result = Packager::Command.run(installer, ["--prefix", prefix])
+      result.status.exit_code.should eq(1)
+      names.each { |name| result.output.should contain("  #{prefix}/assets/#{name}\n") }
+
+      victim = File.join(root, "victim")
+      File.write(victim, "unchanged\n")
+      linked = File.join(prefix, "assets/é ü.txt")
+      File.delete(linked)
+      File.symlink(victim, linked)
+      expect_raises(Packager::Error, "destination contains a symbolic link: #{linked}") do
+        Packager::Command.run!(installer, ["--prefix", prefix, "--force"])
+      end
+      File.read(victim).should eq("unchanged\n")
+    end
+  end
+
   it "ignores hostile archiver environments and timezone changes" do
     with_project do |root|
       create_project(root)

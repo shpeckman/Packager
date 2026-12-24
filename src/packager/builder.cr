@@ -120,7 +120,8 @@ module Packager
       when "run"
         payload = File.join(workspace, "payload.tar.gz")
         build_tar(staging, payload)
-        Installer.write(staged_path, payload, @manifest)
+        directories, files = staging_entries(staging).partition { |entry| File.directory?(File.join(staging, entry)) }
+        Installer.write(staged_path, payload, @manifest, directories, files)
       else
         raise Error.new("unsupported format: #{format}")
       end
