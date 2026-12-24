@@ -11,8 +11,8 @@ module Packager
       packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT]
       packager schema [--output PATH]
       packager skill
-      packager inspect ARTIFACT
-      packager verify ARTIFACT
+      packager inspect ARTIFACT [--json]
+      packager verify ARTIFACT [--require-checksum]
 
     Formats:
       tar.gz  Reproducible gzip-compressed tar archive
@@ -179,24 +179,49 @@ module Packager
     end
 
     private def inspect(args : Array(String)) : Nil
-      if args.includes?("--help") || args.includes?("-h")
-        @stdout.puts("Usage: packager inspect ARTIFACT")
+      json = false
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager inspect ARTIFACT [--json]"
+        options.on("--json", "Write machine-readable JSON") { json = true }
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      if help
+        @stdout.puts(parser)
         return
       end
       unless args.size == 1
         raise Error.new("inspect requires exactly one artifact")
       end
       inspection = Artifact.inspect(File.expand_path(args[0]))
-      @stdout.puts("artifact: #{inspection.path}")
-      @stdout.puts("bytes: #{inspection.bytes}")
-      @stdout.puts("sha256: #{inspection.sha256}")
-      @stdout.puts("files:")
-      inspection.entries.each { |entry| @stdout.puts("  #{entry}") }
+      if json
+        @stdout.puts({
+          "path"    => inspection.path,
+          "bytes"   => inspection.bytes,
+          "sha256"  => inspection.sha256,
+          "entries" => inspection.entries,
+        }.to_pretty_json)
+      else
+        @stdout.puts("artifact: #{inspection.path}")
+        @stdout.puts("bytes: #{inspection.bytes}")
+        @stdout.puts("sha256: #{inspection.sha256}")
+        @stdout.puts("files:")
+        inspection.entries.each { |entry| @stdout.puts("  #{entry}") }
+      end
     end
 
     private def verify(args : Array(String)) : Nil
-      if args.includes?("--help") || args.includes?("-h")
-        @stdout.puts("Usage: packager verify ARTIFACT")
+      require_checksum = false
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager verify ARTIFACT [--require-checksum]"
+        options.on("--require-checksum", "Fail when the SHA-256 sidecar is absent") { require_checksum = true }
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      if help
+        @stdout.puts(parser)
         return
       end
       unless args.size == 1
@@ -204,6 +229,9 @@ module Packager
       end
       path = File.expand_path(args[0])
       sidecar_verified = Artifact.verify(path)
+      if require_checksum && !sidecar_verified
+        raise Error.new("checksum sidecar not found: #{path}.sha256")
+      end
       @stdout.puts("valid: #{path}")
       @stdout.puts("sha256: #{Checksum.file(path)}")
       @stdout.puts(sidecar_verified ? "checksum sidecar: verified" : "checksum sidecar: not present")

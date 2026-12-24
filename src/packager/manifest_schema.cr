@@ -35,7 +35,8 @@ module Packager
       actions["properties"].as_h.each_value do |commands|
         command = commands.as_h["items"].as_h
         command["minItems"] = JSON::Any.new(1_i64)
-        command["items"].as_h["minLength"] = JSON::Any.new(1_i64)
+        command["prefixItems"] = JSON.parse([{type: "string", minLength: 1}].to_json)
+        command["items"] = JSON.parse({type: "string"}.to_json)
       end
 
       installer = properties["installer"].as_h

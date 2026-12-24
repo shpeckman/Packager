@@ -21,15 +21,17 @@ module Packager
     # Verifies archive integrity and, when present, the SHA-256 sidecar.
     def self.verify(path : String) : Bool
       ensure_artifact!(path)
-      case type(path)
-      when "tar.gz"
-        Command.run!("tar", ["-tzf", path], env: Command::ARCHIVE_ENV)
-      when "zip"
-        Command.run!("unzip", ["-tqq", path], env: Command::ARCHIVE_ENV)
-      when "run"
-        installer_listing(path)
-      else
-        raise Error.new("unsupported artifact: #{path}")
+      File.open(File::NULL, "w") do |null|
+        case type(path)
+        when "tar.gz"
+          Command.run!("tar", ["-tzf", path], env: Command::ARCHIVE_ENV, stdout: null)
+        when "zip"
+          Command.run!("unzip", ["-tqq", path], env: Command::ARCHIVE_ENV, stdout: null)
+        when "run"
+          installer_listing(path, null)
+        else
+          raise Error.new("unsupported artifact: #{path}")
+        end
       end
 
       sidecar = path + ".sha256"
@@ -48,11 +50,11 @@ module Packager
       true
     end
 
-    private def self.installer_listing(path : String) : String
+    private def self.installer_listing(path : String, stdout : IO? = nil) : String
       offset = Installer.payload_offset(path)
       File.open(path, "r") do |payload|
         payload.seek(offset)
-        Command.run!("tar", ["-tzf", "-"], input: payload, env: Command::ARCHIVE_ENV)
+        Command.run!("tar", ["-tzf", "-"], input: payload, env: Command::ARCHIVE_ENV, stdout: stdout)
       end
     end
 

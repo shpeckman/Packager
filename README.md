@@ -7,7 +7,7 @@ Packager builds language-neutral Linux project packages from a JSON manifest. It
 - Crystal 1.10 or newer to compile Packager
 - GNU `tar` and `gzip` for tar archives and installers
 - Info-ZIP `zip` and `unzip` for ZIP creation and inspection
-- POSIX shell, `tail`, and `tar` on installer targets
+- POSIX shell, `tail`, `tar`, and `mktemp` on installer targets
 - Optional: `gum` 2.x for interactive project initialization
 
 The `shpeckman/json-schema` shard generates and validates the manifest schema. Install dependencies with `shards install`.
@@ -252,6 +252,8 @@ Actions inherit the current environment plus these overrides:
 
 With identical archive-tool versions, selected contents, paths, executable bits, manifest metadata, and Packager version, builds produce byte-identical artifacts. Files are sorted, non-executable modes become `0644`, executable modes become `0755`, ownership is normalized, and timestamps are fixed at `2000-01-01 00:00:00 UTC`. Archiver option environment variables are cleared, ZIP builds use UTC, and temporary workspaces are private to the current user.
 
+Artifacts and sidecars are staged privately and published only after every selected format builds successfully. A later format failure leaves previously published artifacts unchanged. Post-packaging actions run after publication, so their failures leave the completed artifact set in place.
+
 ## Commands
 
 Build all manifest formats:
@@ -290,15 +292,20 @@ Inspect archive contents:
 
 ```sh
 packager inspect dist/my-app-1.2.0.tar.gz
-packager inspect dist/my-app-1.2.0.zip
+packager inspect dist/my-app-1.2.0.zip --json
 packager inspect dist/my-app-1.2.0.run
 ```
+
+Use `--json` for machine-readable artifact metadata and entries.
 
 Verify archive integrity and its checksum sidecar when present:
 
 ```sh
 packager verify dist/my-app-1.2.0.tar.gz
+packager verify dist/my-app-1.2.0.tar.gz --require-checksum
 ```
+
+`--require-checksum` makes a missing sidecar a verification failure for CI and release checks.
 
 ## Linux installer
 
@@ -313,7 +320,7 @@ The `.run` artifact embeds the complete `tar.gz` payload. It does not need Packa
 
 The configured prefix must be absolute. Installation copies package paths below that prefix. For example, `bin/my-app` becomes `/opt/my-app/bin/my-app` with the example configuration. Use suitable privileges for system directories.
 
-Before modifying files, the installer scans every destination path and rejects the prefix or any existing destination component that is a symbolic link. Do not install into trees writable by untrusted users; pathname checks cannot eliminate concurrent filesystem replacement races.
+Before modifying files, the installer verifies the embedded archive and scans every destination path. It rejects the prefix or any existing destination component that is a symbolic link. Archive-listing failures abort installation before the prefix is created. Installed file modes are `0644` and `0755`, independent of the caller's umask. Do not install into trees writable by untrusted users; pathname checks cannot eliminate concurrent filesystem replacement races.
 
 ## Tests
 

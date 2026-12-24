@@ -5,6 +5,15 @@ repository=${PACKAGER_REPOSITORY:-shpeckman/packager}
 prefix=${PACKAGER_PREFIX:-"${HOME:?HOME is required}/.local"}
 bindir=${PACKAGER_BINDIR:-"$prefix/bin"}
 
+case $(uname -s) in
+  Linux)
+    ;;
+  *)
+    echo "packager-install: unsupported operating system: $(uname -s)" >&2
+    exit 1
+    ;;
+esac
+
 case $(uname -m) in
   x86_64|amd64)
     architecture=x86_64
@@ -38,7 +47,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-for tool in curl tar sha256sum install; do
+for tool in curl tar sha256sum install awk; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "packager-install: required tool not found: $tool" >&2
     exit 1
@@ -63,12 +72,19 @@ fi
 tar -xzf "$work/$asset" -C "$work"
 
 if command -v ldd >/dev/null 2>&1; then
-  missing=$(ldd "$work/packager" 2>/dev/null | awk '/not found/ {print $1}' || true)
+  # Static binaries can make ldd fail; the runtime probe below is authoritative.
+  libraries=$(ldd "$work/packager" 2>/dev/null || true)
+  missing=$(printf '%s\n' "$libraries" | awk '/not found/ {print $1}')
   if [ -n "$missing" ]; then
     echo "packager-install: missing shared libraries:" >&2
     printf '%s\n' "$missing" >&2
     exit 1
   fi
+fi
+
+if ! "$work/packager" --version >/dev/null 2>&1; then
+  echo "packager-install: downloaded binary cannot run on this host" >&2
+  exit 1
 fi
 
 install -d "$bindir"

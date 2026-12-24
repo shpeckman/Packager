@@ -9,10 +9,7 @@
     "zip"
   ],
   "files": [
-    "bin/**",
-    "lib/**",
-    "share/**",
-    "assets/**",
+    "bin/packager",
     "README.md",
     "LICENSE"
   ],
@@ -22,11 +19,12 @@
     "dist",
     "dist/**"
   ],
+  "entrypoint": "bin/packager",
   "dependencies": {
     "bundle": false,
     "files": []
   },
   "installer": {
-    "prefix": "/~/.local"
+    "prefix": "/usr/local"
   }
 }

@@ -493,4 +493,185 @@ describe Packager do
       manifest.formats.should eq(["tar.gz", "zip", "run"])
     end
   end
+
+  it "aborts before creating the prefix when an installer payload is truncated" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["run"])
+      installer = Packager::Builder.new(root).build.first.path
+      truncated = File.join(root, "truncated.run")
+      bytes = Bytes.new(Packager::Installer.payload_offset(installer).to_i + 100)
+      File.open(installer, "r") do |input|
+        input.read_fully(bytes)
+        File.open(truncated, "w") { |output| output.write(bytes) }
+      end
+      File.chmod(truncated, 0o755)
+      prefix = File.join(root, "not-created")
+
+      expect_raises(Packager::Error, "embedded archive is invalid") do
+        Packager::Command.run!(truncated, ["--prefix", prefix])
+      end
+      Dir.exists?(prefix).should be_false
+    end
+  end
+
+  it "installs stable file modes under a restrictive caller umask" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["run"])
+      installer = Packager::Builder.new(root).build.first.path
+      prefix = File.join(root, "umask-prefix")
+      Packager::Command.run!("sh", ["-c", "umask 077; exec \"$1\" --prefix \"$2\"", "sh", installer, prefix])
+
+      (File.info(File.join(prefix, "bin/demo")).permissions.value & 0o777).should eq(0o755)
+      (File.info(File.join(prefix, "README.md")).permissions.value & 0o777).should eq(0o644)
+    end
+  end
+
+  it "atomically replaces a manifest symlink without modifying its target" do
+    with_project do |root|
+      target = File.join(root, "target.json")
+      config = File.join(root, "packager.json")
+      File.write(target, "do not replace\n")
+      File.symlink(target, config)
+
+      status = Packager::CLI.new(["init", root, "--force", "--no-interactive", "--name", "safe"], IO::Memory.new, IO::Memory.new).run
+      status.should eq(0)
+      File.read(target).should eq("do not replace\n")
+      File.symlink?(config).should be_false
+      Packager::Manifest.from_json(File.read(config)).name.should eq("safe")
+    end
+  end
+
+  it "preserves existing manifest permissions during atomic replacement" do
+    with_project do |root|
+      config = File.join(root, "packager.json")
+      File.write(config, "old\n")
+      File.chmod(config, 0o600)
+
+      status = Packager::CLI.new(["init", root, "--force", "--no-interactive"], IO::Memory.new, IO::Memory.new).run
+      status.should eq(0)
+      (File.info(config).permissions.value & 0o777).should eq(0o600)
+    end
+  end
+
+  it "publishes no artifacts when a later format fails" do
+    with_project do |root|
+      create_project(root)
+      formats = ["tar.gz", "zip"]
+      original = Packager::Builder.new(root, formats: formats).build
+      File.write(File.join(root, "README.md"), "# Changed\n")
+      fake_bin = File.join(root, "fake-bin")
+      Dir.mkdir_p(fake_bin)
+      fake_zip = File.join(fake_bin, "zip")
+      File.write(fake_zip, "#!/bin/sh\nexit 23\n")
+      File.chmod(fake_zip, 0o755)
+
+      with_environment({"PATH" => "#{fake_bin}:#{ENV["PATH"]}"}) do
+        expect_raises(Packager::Error, "zip failed with status 23") do
+          Packager::Builder.new(root, formats: formats).build
+        end
+      end
+
+      original.each do |artifact|
+        Packager::Checksum.file(artifact.path).should eq(artifact.sha256)
+        Packager::Artifact.verify(artifact.path).should be_true
+      end
+      Dir.children(File.join(root, "dist")).none?(&.starts_with?(".packager-")).should be_true
+    end
+  end
+
+  it "replaces existing artifact directories during publication" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["tar.gz"])
+      destination = File.join(root, "dist/demo-1.2.0.tar.gz")
+      Dir.mkdir_p(File.join(destination, "nested"))
+      File.write(destination + ".sha256", "stale\n")
+
+      artifact = Packager::Builder.new(root).build.first
+      File.file?(artifact.path).should be_true
+      Packager::Artifact.verify(artifact.path).should be_true
+    end
+  end
+
+  it "allows empty action arguments after a nonempty executable" do
+    with_project do |root|
+      create_project(root)
+      path = File.join(root, "packager.json")
+      manifest = Packager::Manifest.from_json(File.read(path))
+      manifest.formats = ["tar.gz"]
+      manifest.actions.pre_packaging = [["sh", "-c", "test \"$#\" -eq 1 && test -z \"$1\"", "sh", ""]]
+      File.write(path, manifest.to_pretty_json + '\n')
+
+      Packager::ManifestSchema.validate(Packager::ManifestFile.read(path)).should be_empty
+      Packager::Artifact.verify(Packager::Builder.new(root).build.first.path).should be_true
+    end
+  end
+
+  it "rejects file destinations that contain another file destination" do
+    with_project do |root|
+      create_project(root)
+      path = File.join(root, "packager.json")
+      manifest = Packager::Manifest.from_json(File.read(path))
+      manifest.formats = ["tar.gz"]
+      manifest.entrypoint = nil
+      manifest.dependencies.files = [
+        Packager::Manifest::Mapping.new("README.md", "collision"),
+        Packager::Manifest::Mapping.new("assets/data.txt", "collision/nested"),
+      ]
+      File.write(path, manifest.to_pretty_json + '\n')
+
+      expect_raises(Packager::Error, "file package path \"collision\" conflicts with nested path \"collision/nested\"") do
+        Packager::Builder.new(root).build
+      end
+    end
+  end
+
+  it "supports strict checksum verification through the CLI" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["tar.gz"])
+      artifact = Packager::Builder.new(root).build.first
+      sidecar = artifact.path + ".sha256"
+      checksum = File.read(sidecar)
+      File.delete(sidecar)
+
+      status = Packager::CLI.new(["verify", artifact.path], IO::Memory.new, IO::Memory.new).run
+      status.should eq(0)
+      errors = IO::Memory.new
+      status = Packager::CLI.new(["verify", artifact.path, "--require-checksum"], IO::Memory.new, errors).run
+      status.should eq(1)
+      errors.to_s.should contain("checksum sidecar not found")
+
+      File.write(sidecar, checksum)
+      status = Packager::CLI.new(["verify", artifact.path, "--require-checksum"], IO::Memory.new, IO::Memory.new).run
+      status.should eq(0)
+    end
+  end
+
+  it "writes JSON artifact inspection through the CLI" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["tar.gz"])
+      artifact = Packager::Builder.new(root).build.first
+      output = IO::Memory.new
+      status = Packager::CLI.new(["inspect", artifact.path, "--json"], output, IO::Memory.new).run
+
+      status.should eq(0)
+      document = JSON.parse(output.to_s)
+      document["path"].as_s.should eq(artifact.path)
+      document["bytes"].as_i64.should eq(artifact.bytes)
+      document["sha256"].as_s.should eq(artifact.sha256)
+      document["entries"].as_a.map(&.as_s).should contain("./bin/demo")
+    end
+  end
+
+  it "redirects command stdout without losing stderr diagnostics" do
+    output = IO::Memory.new
+    result = Packager::Command.run("sh", ["-c", "printf captured; printf diagnostic >&2"], stdout: output)
+    result.status.success?.should be_true
+    output.to_s.should eq("captured")
+    result.output.should eq("diagnostic")
+  end
 end

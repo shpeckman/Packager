@@ -8,6 +8,7 @@ module Packager
       script = <<-SCRIPT
       #!/bin/sh
       set -eu
+      umask 022
       unset TAR_OPTIONS GZIP ZIPOPT UNZIP ZIPINFO
       LC_ALL=C
       TZ=UTC
@@ -68,7 +69,7 @@ module Packager
       check_destination() {
         relative=$1
         case "$relative" in
-          ""|.|/*|../*|*/../*|*/..)
+          ""|.|..|/*|../*|*/../*|*/..)
             echo "$program: unsafe archive path: $relative" >&2
             exit 1
             ;;
@@ -107,6 +108,21 @@ module Packager
               exit 2
               ;;
           esac
+          if ! work=$(mktemp -d "${TMPDIR:-/tmp}/packager-installer.XXXXXXXX"); then
+            echo "$program: cannot create a private installer workspace" >&2
+            exit 1
+          fi
+          trap 'rm -rf "$work"' EXIT
+          trap 'exit 1' HUP INT TERM
+          if ! payload | tar -tzf - > "$work/listing"; then
+            echo "$program: embedded archive is invalid; installation aborted" >&2
+            exit 1
+          fi
+          while IFS= read -r entry; do
+            relative=${entry#./}
+            relative=${relative%/}
+            check_destination "$relative"
+          done < "$work/listing"
           if ! mkdir -p "$prefix"; then
             echo "$program: cannot create $prefix; rerun with suitable permissions" >&2
             exit 1
@@ -119,11 +135,6 @@ module Packager
             echo "$program: cannot write to $prefix; rerun with suitable permissions" >&2
             exit 1
           fi
-          payload | tar -tzf - | while IFS= read -r entry; do
-            relative=${entry#./}
-            relative=${relative%/}
-            check_destination "$relative"
-          done
           payload | tar -xzf - -C "$prefix"
           echo "Installed #{manifest.name} #{manifest.version} to $prefix"
           ;;
