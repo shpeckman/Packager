@@ -59,11 +59,28 @@ module Packager
     # Runs the pre-packaging actions and writes every selected format and its SHA-256 sidecar to the output directory.
     #
     # Publishes nothing unless every platform and format succeeds.
+    #
+    # Also writes `#install_script`, and raises if that would replace a file that Packager did not generate.
     def package : Array(Artifact)
+      script = install_script
+      InstallScript.check_replaceable(script) if script
       assemble do |pending, workspace|
-        publish(pending, workspace)
+        moves = pending.flat_map do |artifact, staged_path|
+          [{staged_path, artifact.path}, {staged_path + ".sha256", artifact.path + ".sha256"}]
+        end
+        moves << {stage_install_script(pending, workspace), script} if script
+        publish(moves, workspace)
         pending.map { |entry| entry[0] }
       end
+    end
+
+    # Returns the path of the `install.sh` that `#package` writes, or `nil` if it writes none.
+    #
+    # It needs a manifest with a repository, and a build of the `run` format for all declared platforms.
+    def install_script : String?
+      return unless @manifest.repository && @formats.includes?("run")
+      return unless @platforms.size == @manifest.platforms.size
+      File.join(@output, InstallScript::FILENAME)
     end
 
     # Runs the post-packaging actions for *artifacts*.
@@ -243,27 +260,30 @@ module Packager
       File.write(staged_path + ".sha256", "#{artifact.sha256}  #{File.basename(artifact.path)}\n")
     end
 
-    private def publish(pending : Array(Tuple(Artifact, String)), workspace : String) : Nil
+    private def stage_install_script(pending : Array(Tuple(Artifact, String)), workspace : String) : String
+      packages = pending.compact_map do |artifact, _|
+        {artifact.platform, File.basename(artifact.path), artifact.sha256} if artifact.format == "run"
+      end
+      path = File.join(workspace, InstallScript::FILENAME)
+      InstallScript.write(path, @manifest, @manifest.repository.not_nil!, packages)
+      path
+    end
+
+    # Renames each staged file to its destination, or restores all destinations.
+    private def publish(moves : Array(Tuple(String, String)), workspace : String) : Nil
       backups = [] of Tuple(String, String)
       published = [] of String
       begin
-        pending.each do |entry|
-          destination = entry[0].path
-          {destination, destination + ".sha256"}.each do |path|
-            next unless File.exists?(path) || File.symlink?(path)
-            backup = File.join(workspace, "backups", File.basename(path))
-            Dir.mkdir_p(File.dirname(backup))
-            File.rename(path, backup)
-            backups << {backup, path}
-          end
+        moves.each do |_, path|
+          next unless File.exists?(path) || File.symlink?(path)
+          backup = File.join(workspace, "backups", File.basename(path))
+          Dir.mkdir_p(File.dirname(backup))
+          File.rename(path, backup)
+          backups << {backup, path}
         end
-        pending.each do |entry|
-          artifact = entry[0]
-          staged_path = entry[1]
-          File.rename(staged_path, artifact.path)
-          published << artifact.path
-          File.rename(staged_path + ".sha256", artifact.path + ".sha256")
-          published << artifact.path + ".sha256"
+        moves.each do |staged_path, path|
+          File.rename(staged_path, path)
+          published << path
         end
       rescue ex : Exception
         published.reverse_each do |path|

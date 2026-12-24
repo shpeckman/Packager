@@ -1,0 +1,268 @@
+require "./spec_helper"
+
+private RELEASES = "https://github.com/acme/demo/releases/download"
+
+# Creates a project whose manifest names the repository acme/demo.
+private def create_repository_project(root : String, formats = ["run"], platforms : Array(String)? = nil) : Nil
+  create_project(root)
+  update_manifest(root) do |manifest|
+    manifest.repository = "acme/demo"
+    manifest.formats = formats
+    manifest.platforms = platforms if platforms
+  end
+end
+
+private def update_manifest(root : String, & : Packager::Manifest ->) : Nil
+  path = File.join(root, "packager.json")
+  manifest = Packager::Manifest.from_json(File.read(path))
+  yield manifest
+  File.write(path, manifest.to_pretty_json + '\n')
+end
+
+private def script_path(root : String) : String
+  File.join(root, "dist/install.sh")
+end
+
+private def write_tool(root : String, name : String, script : String) : Nil
+  path = File.join(root, "tools", name)
+  Dir.mkdir_p(File.dirname(path))
+  File.write(path, "#!/bin/sh\n#{script}")
+  File.chmod(path, 0o755)
+end
+
+# Offers the built packages as release files under *tag*.
+private def publish(root : String, tag = "v1.2.0") : Nil
+  assets = File.join(root, "releases", tag)
+  Dir.mkdir_p(assets)
+  Dir.glob(File.join(root, "dist/*.run")) { |path| FileUtils.cp(path, assets) }
+end
+
+private def requests(root : String) : Array(String)
+  path = File.join(root, "requests")
+  File.exists?(path) ? File.read_lines(path) : [] of String
+end
+
+# Runs the generated script against the published files and checks that it leaves no temporary files.
+private def install(root : String, *arguments, machine = "x86_64", environment = {} of String => String?) : {Int32, String}
+  write_tool(root, "uname", %([ "$1" = -m ] && echo #{machine} || echo Linux\n))
+  write_tool(root, "curl", <<-SCRIPT)
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --output) output=$2; shift ;;
+        --proto) shift ;;
+        -*) ;;
+        *) url=$1 ;;
+      esac
+      shift
+    done
+    echo "$url" >> '#{root}/requests'
+    [ -z "${FAKE_CURL_STATUS:-}" ] || { echo "curl: failed" >&2; exit "$FAKE_CURL_STATUS"; }
+    asset='#{root}/releases'/${url#'#{RELEASES}/'}
+    [ -f "$asset" ] || { echo "curl: (22) error: 404" >&2; exit 22; }
+    cp "$asset" "$output"
+    SCRIPT
+  home = File.join(root, "home")
+  temporary = File.join(root, "tmp")
+  Dir.mkdir_p(home)
+  Dir.mkdir_p(temporary)
+  values = {"PATH" => "#{root}/tools:#{ENV["PATH"]}", "HOME" => home, "TMPDIR" => temporary} of String => String?
+  output = IO::Memory.new
+  status = Process.run("sh", [script_path(root), *arguments], env: values.merge(environment), output: output, error: output)
+  Dir.children(temporary).should be_empty
+  {status.exit_code, output.to_s}
+end
+
+describe "generated install.sh" do
+  it "is written next to the packages and reported with its command" do
+    with_project do |root|
+      create_repository_project(root, formats: ["tar.gz", "run"])
+      command = "curl -fsSL https://github.com/acme/demo/releases/latest/download/install.sh | sh"
+      status, output, _ = run_cli(["build", root])
+      status.should eq(0)
+      output.should contain("built #{script_path(root)}\n")
+      output.should contain("install #{command}\n")
+      File.info(script_path(root)).permissions.owner_execute?.should be_true
+      Process.run("sh", ["-n", script_path(root)]).success?.should be_true
+
+      first = File.read(script_path(root))
+      status, output, _ = run_cli(["build", root, "--json"])
+      status.should eq(0)
+      report = JSON.parse(output)
+      report["install_script"].should eq(script_path(root))
+      report["install_command"].should eq(command)
+      report["artifacts"].as_a.map(&.["format"]).should eq(["tar.gz", "run"])
+      File.read(script_path(root)).should eq(first)
+      run_cli(["check", root])[1].should contain("repository: acme/demo\n")
+    end
+  end
+
+  it "is not written without a repository" do
+    with_project do |root|
+      create_project(root)
+      status, output, _ = run_cli(["build", root, "--json"])
+      status.should eq(0)
+      File.exists?(script_path(root)).should be_false
+      JSON.parse(output)["install_script"]?.should be_nil
+    end
+  end
+
+  it "is not written by a build that leaves packages out" do
+    with_project do |root|
+      create_repository_project(root, formats: ["tar.gz", "run"], platforms: ["x86_64", "aarch64"])
+      run_cli(["build", root, "--platform", "x86_64"])[0].should eq(0)
+      run_cli(["build", root, "--format", "tar.gz"])[0].should eq(0)
+      File.exists?(script_path(root)).should be_false
+    end
+  end
+
+  it "does not replace a file Packager did not generate" do
+    with_project do |root|
+      create_repository_project(root)
+      Dir.mkdir_p(File.join(root, "dist"))
+      File.write(script_path(root), "#!/bin/sh\necho mine\n")
+      status, _, errors = run_cli(["build", root])
+      status.should eq(1)
+      errors.should contain("was not generated by Packager")
+      File.read(script_path(root)).should eq("#!/bin/sh\necho mine\n")
+      Dir.children(File.join(root, "dist")).should eq(["install.sh"])
+    end
+  end
+
+  it "rejects invalid repositories and manifests without the run format" do
+    with_project do |root|
+      create_repository_project(root)
+      ["demo", "acme/demo/x", "acme/de mo", "https://github.com/acme/demo", "acme/$(id)", "acme/demo\n"].each do |repository|
+        manifest = Packager::Manifest.from_json(File.read(File.join(root, "packager.json")))
+        manifest.repository = repository
+        expect_raises(Packager::Error, "OWNER/NAME") { manifest.validate! }
+      end
+      update_manifest(root) { |manifest| manifest.formats = ["tar.gz"] }
+      status, _, errors = run_cli(["check", root])
+      status.should eq(1)
+      errors.should contain("repository needs the run format")
+    end
+  end
+
+  it "installs to ~/.local and upgrades with --force" do
+    with_project do |root|
+      create_repository_project(root)
+      run_cli(["build", root])[0].should eq(0)
+      publish(root)
+      status, output = install(root)
+      output.should contain("Add #{root}/home/.local/bin to PATH to run demo.")
+      status.should eq(0)
+      program = File.join(root, "home/.local/bin/demo")
+      Packager::Command.run!(program, [] of String).should eq("packaged\n")
+      requests(root).should eq(["#{RELEASES}/v1.2.0/demo-1.2.0.run"])
+
+      File.write(program, "#!/bin/sh\necho old\n")
+      install(root)[0].should_not eq(0)
+      File.read(program).should contain("echo old")
+      install(root, "--force")[0].should eq(0)
+      File.read(program).should contain("echo packaged")
+    end
+  end
+
+  it "installs to a given prefix without HOME" do
+    with_project do |root|
+      create_repository_project(root)
+      run_cli(["build", root])[0].should eq(0)
+      publish(root)
+      status, output = install(root, environment: {"HOME" => nil} of String => String?)
+      status.should eq(1)
+      output.should contain("HOME is not set; pass --prefix DIRECTORY")
+      prefix = File.join(root, "some prefix")
+      install(root, "--prefix", prefix, environment: {"HOME" => nil} of String => String?)[0].should eq(0)
+      File.exists?(File.join(prefix, "bin/demo")).should be_true
+    end
+  end
+
+  it "lists the package without installing it" do
+    with_project do |root|
+      create_repository_project(root)
+      run_cli(["build", root])[0].should eq(0)
+      publish(root)
+      status, output = install(root, "--list")
+      status.should eq(0)
+      output.should contain("./bin/demo")
+      output.should_not contain("to PATH")
+      Dir.children(File.join(root, "home")).should be_empty
+    end
+  end
+
+  it "falls back to a tag without v only when the file is missing" do
+    with_project do |root|
+      create_repository_project(root)
+      run_cli(["build", root])[0].should eq(0)
+      publish(root, tag: "1.2.0")
+      install(root)[0].should eq(0)
+      requests(root).should eq(["#{RELEASES}/v1.2.0/demo-1.2.0.run", "#{RELEASES}/1.2.0/demo-1.2.0.run"])
+
+      File.delete(File.join(root, "requests"))
+      status, output = install(root, environment: {"FAKE_CURL_STATUS" => "6"} of String => String?)
+      status.should eq(1)
+      output.should contain("demo-install: could not download demo-1.2.0.run")
+      requests(root).size.should eq(1)
+    end
+  end
+
+  it "picks the package of the machine" do
+    with_project do |root|
+      create_repository_project(root, platforms: ["x86_64", "aarch64"])
+      run_cli(["build", root])[0].should eq(0)
+      publish(root)
+      status, output = install(root, machine: "riscv64")
+      status.should eq(1)
+      output.should contain("demo 1.2.0 has no package for riscv64")
+      requests(root).should be_empty
+      install(root, machine: "arm64")[0].should eq(0)
+      requests(root).should eq(["#{RELEASES}/v1.2.0/demo-1.2.0-aarch64.run"])
+    end
+  end
+
+  it "refuses a package with another checksum" do
+    with_project do |root|
+      create_repository_project(root)
+      run_cli(["build", root])[0].should eq(0)
+      publish(root)
+      File.write(File.join(root, "releases/v1.2.0/demo-1.2.0.run"), "#!/bin/sh\ntouch '#{root}/ran'\n")
+      status, output = install(root)
+      status.should eq(1)
+      output.should contain("checksum mismatch: demo-1.2.0.run")
+      File.exists?(File.join(root, "ran")).should be_false
+      Dir.children(File.join(root, "home")).should be_empty
+    end
+  end
+
+  it "reports missing shared libraries before it installs" do
+    with_project do |root|
+      create_repository_project(root)
+      run_cli(["build", root])[0].should eq(0)
+      publish(root)
+      write_tool(root, "ldd", <<-SCRIPT)
+        echo "$1: /lib/libc.so.6: version \\`GLIBC_2.99' not found (required by $1)" >&2
+        echo "	libssl.so.4 => not found"
+        echo "	libz.so.1 => /lib/libz.so.1 (0x0)"
+        SCRIPT
+      status, output = install(root)
+      status.should eq(1)
+      output.should contain("  GLIBC_2.99\n  libssl.so.4\n")
+      output.should_not contain("libz.so.1")
+      output.should contain("nothing was installed")
+      Dir.children(File.join(root, "home")).should be_empty
+    end
+  end
+
+  it "is a step output on GitHub Actions" do
+    with_project do |root|
+      create_repository_project(root)
+      outputs = File.join(root, "outputs")
+      File.write(outputs, "")
+      environment = {"GITHUB_ACTIONS" => "true", "GITHUB_OUTPUT" => outputs, "GITHUB_STEP_SUMMARY" => "", "GITHUB_REF" => "", "GITHUB_REF_TYPE" => "", "GITHUB_REF_NAME" => ""}
+      status, _, errors = run_cli(["ci", root], environment)
+      errors.should_not contain("packager:")
+      status.should eq(0)
+      File.read(outputs).should contain(script_path(root))
+    end
+  end
+end
