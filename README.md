@@ -261,19 +261,30 @@ actions:
 
 ### Install command for your project
 
-Set `repository` to the GitHub repository that holds your releases:
+Set `repository` to the repository that holds your releases:
 
 ```json
 "repository": "OWNER/NAME"
 ```
 
-`packager build` then also writes `install.sh` to the output directory and prints the command that runs it:
+| Releases on | `repository` |
+|---|---|
+| GitHub | `OWNER/NAME` or `https://github.com/OWNER/NAME` |
+| GitLab | `https://gitlab.com/GROUP/NAME`, subgroups included |
+| Tangled | `https://tangled.org/HANDLE/NAME` |
+
+Self-managed GitLab servers are not supported.
+
+`packager build` then also writes `install.sh` to the output directory and prints the command that runs it, here for GitHub:
 
 ```sh
 curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | sh
 ```
 
-Upload `install.sh` to the GitHub release together with the `.run` files. The release tag must be the version, with or without a leading `v`.
+Upload `install.sh` to the release together with the `.run` files. The release tag must be the version, with or without a leading `v`. Packager does not upload anything itself:
+
+- On GitLab, `glab release create TAG FILES...` uploads the files and links them under their names. A release link made by hand needs a `direct_asset_path` of `/FILENAME`, or the download fails with a 404.
+- On Tangled, push the tag, then run `tangled artifact upload --tag TAG FILES...`. The install command uses the newest tag, so it fails until that tag has its files. Tangled warns that uploaded files may be garbage collected after some time.
 
 The script downloads the `.run` package of the machine, checks it against the SHA-256 recorded at build time, and installs it to `~/.local`. If the entrypoint lacks shared libraries, it lists them and installs nothing. Options after `sh -s --` go to the `.run` installer:
 
@@ -289,7 +300,7 @@ curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | s
 - A build that leaves out `run` or a declared platform writes no `install.sh`, because the script would miss packages.
 - Packager does not replace an `install.sh` it did not generate; the build fails instead.
 - `install.sh` has no checksum sidecar and is not in the artifact list.
-- Packager 0.8.0 and older reject manifests with `repository`.
+- Packager 0.8.0 and older reject manifests with `repository`. Packager 0.9.1 and older accept only `OWNER/NAME`.
 
 ### Workflows
 
@@ -458,15 +469,17 @@ workflows:
 
 #### Commit status
 
-`--status` reports the result to GitHub as the commit status `packager/WORKFLOW`:
+`--status` reports the result to GitHub or GitLab as the commit status `packager/WORKFLOW`:
 
 ```sh
 packager run test --clean --status
 ```
 
 - It needs `--clean` or `--revision`, because a status describes a commit and not a working tree.
-- The repository comes from the push URL of the project's remote. It must be on github.com or on a GitHub host that `gh` is signed in to. The commit must already be on GitHub.
-- Statuses are set through the GitHub CLI, so `gh` must be installed and signed in with write access to the repository.
+- The repository comes from the push URL of the project's remote. It must be on github.com, on a GitHub host that `gh` is signed in to, or on gitlab.com. The commit must already be there.
+- Statuses are set through the GitHub CLI `gh` or the GitLab CLI `glab`, which must be installed and signed in with write access to the repository.
+- GitLab shows the status as a job. If the commit has no pipeline, GitLab creates one for it.
+- Tangled is not supported, because it documents no way to set a status from outside its own CI.
 - The status contains the result and the duration, never output or error messages.
 - If the status cannot be set, the run fails.
 
@@ -479,10 +492,10 @@ packager hook install test --jobs 4 --status
 ```
 
 - The newest commit of each pushed branch or tag is tested in a clean checkout, not every commit in between. A failed workflow stops the push. Deleted branches and tags are skipped.
-- With `--status`, a background process waits up to about ten minutes for the commits to appear on GitHub and then marks the tested ones as passed. Problems are logged to `packager-status.log` in the Git directory. A stopped push sends no status, because GitHub does not have the commit.
+- With `--status`, a background process waits up to about ten minutes for the commits to appear on GitHub or GitLab and then marks the tested ones as passed. Problems are logged to `packager-status.log` in the Git directory. A stopped push sends no status, because the server does not have the commit.
 - The hook stores the path of the `packager` executable and the given options. Run the command again to change them. `packager hook uninstall` removes the hook.
 - Both commands leave a `pre-push` hook alone that Packager did not install or that was changed since. Hook directories shared through the global or system Git configuration are refused.
-- `git push --no-verify` skips the hook, so it does not replace checks that GitHub enforces.
+- `git push --no-verify` skips the hook, so it does not replace checks that the server enforces.
 
 #### Timers
 
@@ -648,6 +661,42 @@ Pass the tag only in jobs triggered by a tag. On branch pushes `GITHUB_REF_NAME`
 ```
 
 On GitHub Actions, GitHub provides triggers, runners, and the values of secrets. Pass those that a workflow declares in the step's `env`. To run a workflow without GitHub Actions, use the [push hook](#push-hook) or a [timer](#timers).
+
+### GitLab CI
+
+Inside a GitLab CI job, `packager ci` and `packager run` put their steps in collapsible log sections. Packager sets no job outputs there; collect the packages by path. With Packager installed on the runner and `dist` as the output directory:
+
+```yaml
+package:
+  script:
+    - packager ci --reproducible
+  artifacts:
+    paths: [dist/]
+
+package-tag:
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - packager ci --tag "$CI_COMMIT_TAG"
+```
+
+### Tangled
+
+`packager ci` and `packager run` work in Tangled pipelines with plain log output. To check a tag, add `.tangled/workflows/package.yml` with a trigger for tags only:
+
+```yaml
+when:
+  - event: push
+    tag: ["v*"]
+
+engine: nixery
+
+steps:
+  - name: Package
+    command: packager ci --tag "$TANGLED_REF_NAME"
+```
+
+The example assumes that Packager and your build tools are available in the pipeline. In a workflow that also runs for branches, pass `--tag` only when `TANGLED_REF_TYPE` is `tag`.
 
 ## Linux installer
 
