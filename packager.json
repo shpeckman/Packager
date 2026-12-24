@@ -1,6 +1,6 @@
 {
   "name": "Packager",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Packager builds language-neutral Linux project packages from a JSON manifest.",
   "license": "MIT",
   "formats": [
@@ -9,9 +9,7 @@
     "zip"
   ],
   "files": [
-    "bin/packager",
-    "README.md",
-    "LICENSE"
+    "bin/packager"
   ],
   "excludes": [
     ".git",
@@ -26,8 +24,17 @@
     ]
   },
   "dependencies": {
-    "bundle": false,
-    "files": []
+    "bundle": true,
+    "files": [
+      {
+        "source": "README.md",
+        "destination": "share/doc/packager/README.md"
+      },
+      {
+        "source": "LICENSE",
+        "destination": "share/doc/packager/LICENSE"
+      }
+    ]
   },
   "installer": {
     "prefix": "/usr/local"

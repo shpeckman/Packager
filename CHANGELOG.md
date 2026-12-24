@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.7.1] - 2026-12-24
+
+### Fixed
+
+- require Crystal 1.16 for correct excludes
+- install Packager's documents under share/doc
+
 ## [0.7.0] - 2026-12-24
 
 ### Added
