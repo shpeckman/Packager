@@ -274,6 +274,7 @@ workflows:
 packager run --list
 packager run release --dry-run
 packager run release
+packager run release --clean
 ```
 
 - `needs` names workflows to run first. Each workflow runs once, in the listed order.
@@ -285,9 +286,38 @@ packager run release
 
 Every step receives `PACKAGER_PROJECT`, `PACKAGER_NAME`, `PACKAGER_VERSION`, and `PACKAGER_WORKFLOW`. Standard input is closed.
 
-The first failed step stops the run with exit status 1. Unknown `needs`, dependency cycles, and invalid steps are manifest errors, so nothing runs and `packager check` reports them. `packager build` and `packager ci` never start workflows.
+Unknown `needs`, dependency cycles, and invalid steps are manifest errors, so nothing runs and `packager check` reports them. `packager build` and `packager ci` never start workflows.
 
-Packager 0.5.0 and older reject manifests that contain `workflows`.
+Packager 0.5.0 and older reject manifests that contain `workflows`. Later versions reject the workflow fields they do not know yet, so update Packager wherever the manifest is used before adding new ones.
+
+#### Failures and timeouts
+
+```yaml
+workflows:
+  test:
+    steps:
+      - run: [make, test]
+        timeout: 600
+      - run: [make, lint]
+        continue-on-error: true
+      - run: [sh, -c, "cat logs/*.log"]
+        when: failure
+      - run: [docker, compose, down]
+        when: always
+```
+
+- After a failed step, the workflow runs only its remaining steps with `when: failure` or `when: always`. The default is `when: success`.
+- `continue-on-error: true` reports a failed step and carries on as if it had succeeded.
+- `timeout` is a limit in seconds. The step and the processes it started are stopped, and the step counts as failed. It needs `setsid` from util-linux, and such a step has no controlling terminal, so it cannot ask for a password.
+- A missing `directory` or program is a failed step too.
+- Workflows that need a failed one are skipped. Other workflows still run.
+- The run ends with exit status 1 and the first failure. An interrupted run stops the current step and exits with 128 plus the signal number.
+
+#### Clean checkouts
+
+`--clean` runs the workflow in a temporary checkout of the last commit, so uncommitted, untracked, and ignored files cannot hide a problem. `--revision REV` does the same for another commit. The manifest comes from that commit too.
+
+The checkout is removed afterwards **with everything written to it**, including `dist/`. Write results that must survive to an absolute path outside the project. Submodules are not checked out.
 
 ### Reproducibility
 
@@ -337,6 +367,8 @@ Run a workflow from the manifest:
 packager run --list
 packager run test
 packager run test path/to/project --config packager.yml
+packager run test --clean
+packager run test --revision v1.0.0
 ```
 
 Export the manifest schema:

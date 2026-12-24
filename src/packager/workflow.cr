@@ -63,18 +63,38 @@ module Packager
         if directory = step.directory
           validate_relative_path!(directory, "#{step_label} directory")
         end
+        if step.timeout.try { |seconds| seconds < 1 }
+          raise Error.new("#{step_label} timeout must be at least 1 second")
+        end
       end
     end
 
+    # Raises `Error` when steps cannot receive the environment variable *name* with *value*.
+    #
+    # The message starts with *label* and never contains *value*.
+    def self.validate_variable!(name : String, value : String, label : String) : Nil
+      if name.empty? || name.includes?('=') || name.includes?('\0')
+        raise Error.new("#{label} has an invalid environment variable name: #{name.inspect}")
+      end
+      if name.starts_with?(RESERVED_PREFIX)
+        raise Error.new("#{label} must not set #{name}; names starting with #{RESERVED_PREFIX} are reserved")
+      end
+      raise Error.new("#{label} environment variable #{name} must not contain null bytes") if value.includes?('\0')
+    end
+
     private def validate_environment!(env : Hash(String, String), label : String) : Nil
-      env.each do |key, value|
-        if key.empty? || key.includes?('=') || key.includes?('\0')
-          raise Error.new("#{label} has an invalid environment variable name: #{key.inspect}")
-        end
-        if key.starts_with?(RESERVED_PREFIX)
-          raise Error.new("#{label} must not set #{key}; names starting with #{RESERVED_PREFIX} are reserved")
-        end
-        raise Error.new("#{label} environment variable #{key} must not contain null bytes") if value.includes?('\0')
+      env.each { |name, value| Workflow.validate_variable!(name, value, label) }
+    end
+
+    # Selects when a step runs, judged by the earlier steps of its workflow.
+    enum Condition
+      Success
+      Failure
+      Always
+
+      # Returns whether a step runs after its workflow has *failed* or not.
+      def met?(failed : Bool) : Bool
+        always? || failed == failure?
       end
     end
 
@@ -91,6 +111,12 @@ module Packager
       property env : Hash(String, String) = {} of String => String
       @[JSON::Field(description: "Project-relative working directory")]
       property directory : String? = nil
+      @[JSON::Field(description: "Seconds after which the step is stopped and fails")]
+      property timeout : Int32? = nil
+      @[JSON::Field(key: "when", description: "Run after success (default), after a failure, or always")]
+      property condition : Condition = Condition::Success
+      @[JSON::Field(key: "continue-on-error", description: "Report a failure of this step without failing the workflow")]
+      property? continue_on_error : Bool = false
 
       def initialize(@run : Array(String))
       end

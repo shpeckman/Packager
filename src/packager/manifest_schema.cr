@@ -63,6 +63,7 @@ module Packager
       step["required"] = string_array(["run"])
       constrain_command(step["properties"]["run"])
       constrain_environment(step["properties"]["env"])
+      step["properties"]["timeout"].as_h["minimum"] = JSON::Any.new(1_i64)
     end
 
     private def self.constrain_environment(schema : JSON::Any) : Nil

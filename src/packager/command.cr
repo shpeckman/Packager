@@ -46,6 +46,11 @@ module Packager
         output: stdout,
         error: stderr
       )
+      failure(status)
+    end
+
+    # Returns `nil` for a successful *status*, otherwise its exit status or signal as text.
+    def self.failure(status : Process::Status) : String?
       return if status.success?
       return "status #{status.exit_code}" if status.normal_exit?
       # Newer Crystal deprecates `exit_signal`, older releases lack `exit_signal?`.

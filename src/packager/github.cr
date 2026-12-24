@@ -18,6 +18,11 @@ module Packager
       @log.puts("::error title=packager::#{escape(message)}")
     end
 
+    # Writes *message* as a warning annotation.
+    def warning(message : String) : Nil
+      @log.puts("::warning title=packager::#{escape(message)}")
+    end
+
     # Yields between the markers of a collapsible log group called *title*.
     def group(title : String, & : ->) : Nil
       @log.puts("::group::#{escape(title)}")

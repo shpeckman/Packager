@@ -11,7 +11,7 @@ module Packager
       packager check [PROJECT] [--config PATH]
       packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--json]
       packager ci [PROJECT] [--tag TAG] [--reproducible] [BUILD OPTIONS]
-      packager run NAME [PROJECT] [--config PATH] [--dry-run]
+      packager run NAME [PROJECT] [--config PATH] [--dry-run] [--clean] [--revision REV]
       packager run --list [PROJECT] [--config PATH]
       packager schema [--output PATH]
       packager skill
@@ -51,6 +51,35 @@ module Packager
       end
     end
 
+    # Options of the run command.
+    private class RunSettings
+      getter? list = false
+      getter? dry_run = false
+      getter? help = false
+      @config : String? = nil
+      @revision : String? = nil
+
+      def register(options : OptionParser) : Nil
+        options.on("--list", "List the workflows in the manifest") { @list = true }
+        options.on("--dry-run", "Show the steps without running them") { @dry_run = true }
+        options.on("--clean", "Run in a temporary checkout of the last commit") { @revision ||= "HEAD" }
+        options.on("--revision REV", "Run in a temporary checkout of REV; implies --clean") { |value| @revision = value }
+        options.on("--config PATH", "Manifest path relative to the project") { |value| @config = value }
+        options.on("-h", "--help", "Show this help") { @help = true }
+      end
+
+      # Yields the manifest builder and the environment changes for the steps.
+      def open(project : String, stdout : IO, stderr : IO, & : Builder, Hash(String, String?) ->) : Nil
+        if revision = @revision
+          CleanCheckout.open(project, revision) do |checkout|
+            yield Builder.new(checkout.project, @config, stdout: stdout, stderr: stderr), CleanCheckout.environment
+          end
+        else
+          yield Builder.new(project, @config, stdout: stdout, stderr: stderr), {} of String => String?
+        end
+      end
+    end
+
     def initialize(@args : Array(String), @stdout : IO = STDOUT, @stderr : IO = STDERR)
     end
 
@@ -85,6 +114,9 @@ module Packager
         raise Error.new("unknown command #{command.inspect}; run `packager --help`")
       end
       0
+    rescue ex : Interrupted
+      @stderr.puts("packager: #{ex.message}")
+      ex.exit_status
     rescue ex : Error
       @stderr.puts("packager: #{ex.message}")
       1
@@ -211,34 +243,34 @@ module Packager
     end
 
     private def workflow(args : Array(String)) : Nil
-      config : String? = nil
-      list = false
-      dry_run = false
-      help = false
+      settings = RunSettings.new
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager run NAME [PROJECT] [--config PATH] [--dry-run]\n       packager run --list [PROJECT] [--config PATH]"
-        options.on("--list", "List the workflows in the manifest") { list = true }
-        options.on("--dry-run", "Show the steps without running them") { dry_run = true }
-        options.on("--config PATH", "Manifest path relative to the project") { |value| config = value }
-        options.on("-h", "--help", "Show this help") { help = true }
+        options.banner = "Usage: packager run NAME [PROJECT] [OPTIONS]\n       packager run --list [PROJECT] [OPTIONS]"
+        settings.register(options)
       end
       parser.parse(args)
-      if help
+      if settings.help?
         @stdout.puts(parser)
         return
       end
       # Group markers must share a stream with the step output to stay in order.
-      github = GitHub.detect(@stdout) unless list || dry_run
+      github = GitHub.detect(@stdout) unless settings.list? || settings.dry_run?
       annotate(github) do
-        name = list ? nil : args.shift?
-        raise Error.new("run requires a workflow name; use packager run --list to see the available workflows") unless list || name
+        name = settings.list? ? nil : args.shift?
+        raise Error.new("run requires a workflow name; use packager run --list to see the available workflows") unless settings.list? || name
         raise Error.new("run accepts at most one project directory") if args.size > 1
-        builder = Builder.new(args[0]? || ".", config, stdout: @stdout, stderr: @stderr)
-        if name
-          runner = WorkflowRunner.new(builder.root, builder.manifest, @stdout, @stderr, github)
-          dry_run ? runner.preview(name) : runner.run(name)
-        else
-          list_workflows(builder.manifest.workflows)
+        Cancellation.trap do |cancellation|
+          settings.open(args[0]? || ".", @stdout, @stderr) do |builder, environment|
+            if name
+              runner = WorkflowRunner.new(
+                builder.root, builder.manifest, @stdout, @stderr, github,
+                environment: environment, cancellation: cancellation
+              )
+              settings.dry_run? ? runner.preview(name) : runner.run(name)
+            else
+              list_workflows(builder.manifest.workflows)
+            end
+          end
         end
       end
     end
