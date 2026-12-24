@@ -145,7 +145,7 @@ Install a packaged application without global changes:
 ./dist/my-app-1.0.0.run --prefix "$HOME/.local"
 ```
 
-The installer supports `--list`, `--verify`, `--prefix`, and `--force`. It validates the embedded archive before installation, rejects absolute archive paths, traversal, and existing symbolic links in destination paths, and installs stable modes regardless of the caller's umask. Do not install into trees writable by untrusted users.
+The installer supports `--list`, `--verify`, `--prefix`, and `--force`. It validates the embedded archive before installation, rejects absolute archive paths, traversal, and existing symbolic links in destination paths, stops before any change when a directory is not writable, installs stable modes regardless of the caller's umask, and leaves the mode and owner of existing directories unchanged. Do not install into trees writable by untrusted users.
 
 Install Packager itself from a published release:
 
@@ -165,9 +165,11 @@ Both use `$HOME/.local/bin` by default. `PREFIX`, `BINDIR`, and `DESTDIR` can ov
 ## Packager self-release
 
 ```sh
-make release
+make test
+make build
+bin/packager build
 ```
 
-This runs specs, compiles an optimized binary, generates the schema, and creates `dist/packager-linux-ARCH.tar.gz`, its `.sha256` sidecar, and `dist/install.sh`. Verify the sidecar before upload. Publish those assets to the matching GitHub release so the curl URL works.
+This runs the specs, compiles an optimized binary, and creates `Packager-VERSION.run`, `.tar.gz`, and `.zip` in `dist/`, each with a `.sha256` sidecar. Upload all six files to the GitHub release with the tag `vVERSION` and keep their names: the curl installer builds its URLs from the tag. `install.sh` itself is served from the `main` branch.
 
 Release binaries are dynamically linked. Build on the oldest supported Linux baseline and check runtime libraries with `ldd` when targeting other machines.

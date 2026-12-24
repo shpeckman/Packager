@@ -31,7 +31,7 @@ Install the latest published release to `$HOME/.local/bin` without elevated priv
 curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | sh
 ```
 
-The installer downloads the release's `.tar.gz` package, verifies its SHA-256 checksum, checks for missing shared libraries, and installs only `packager` under the user-local binary directory. Packages are published for Linux `x86_64` only; on other architectures, install from source. Set `PACKAGER_PREFIX` or `PACKAGER_BINDIR` for another location, `PACKAGER_TAG` for a specific release tag, or `PACKAGER_REPOSITORY` for a fork:
+The installer downloads the release's `.tar.gz` package, verifies its SHA-256 checksum, checks for missing shared libraries, and installs only `packager` under the user-local binary directory. Packages are published for Linux `x86_64` only; on other architectures, install from source. Set `PACKAGER_PREFIX` or `PACKAGER_BINDIR` for another location, `PACKAGER_TAG` for a specific release tag (v0.5.0 or later), or `PACKAGER_REPOSITORY` for a fork:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | PACKAGER_PREFIX="$HOME/.packager-local" sh
@@ -76,8 +76,11 @@ Packager packages itself with its own `packager.json`:
 
 ```sh
 make test
+make build
 bin/packager build
 ```
+
+Do not skip `make build`: a running `bin/packager` from an older version would write its own, older `.run` installer.
 
 `dist/` then contains `Packager-VERSION.run`, `Packager-VERSION.tar.gz`, and `Packager-VERSION.zip`, each with a `.sha256` sidecar. Upload all six files to the GitHub release with the tag `vVERSION`.
 
@@ -557,7 +560,7 @@ If files already exist at the same paths, the installer lists them and stops wit
 
 In a prefix that several programs share, such as `/usr/local` or `~/.local`, a `README.md` or `LICENSE` at the package root collides with that of another program. Map such files to `share/doc/NAME/` with `dependencies.files` instead of selecting them in `files`.
 
-Before modifying files, the installer verifies the embedded archive and scans every destination path. It rejects the prefix or any existing destination component that is a symbolic link. Archive-listing failures abort installation before the prefix is created. Installed file modes are `0644` and `0755`, independent of the caller's umask. Do not install into trees writable by untrusted users; pathname checks cannot eliminate concurrent filesystem replacement races.
+Before modifying files, the installer verifies the embedded archive and scans every destination path. It rejects the prefix or any existing destination component that is a symbolic link. Archive-listing failures abort installation before the prefix is created. A directory that the installer needs to write to but cannot also stops it before any change. Installed file modes are `0644` and `0755`, independent of the caller's umask. Existing directories keep their mode and owner. Do not install into trees writable by untrusted users; pathname checks cannot eliminate concurrent filesystem replacement races.
 
 ## Tests
 
