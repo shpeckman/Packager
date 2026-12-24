@@ -467,10 +467,12 @@ module Packager
 
     private def install_timer(args : Array(String)) : Nil
       settings = RunSettings.new
-      schedule = ""
+      schedules = [] of String
       parser = OptionParser.new do |options|
         options.banner = "Usage: packager timer install NAME [PROJECT] --schedule WHEN [OPTIONS]"
-        options.on("--schedule WHEN", "When to run, as a systemd calendar expression such as daily or 'Mon..Fri 09:00'") { |value| schedule = value }
+        options.on("--schedule WHEN", "When to run, as a systemd calendar expression such as daily or 'Mon..Fri 09:00'") do |value|
+          schedules << value
+        end
         settings.register_unattended(options)
       end
       parser.parse(args)
@@ -480,7 +482,8 @@ module Packager
       end
       name = args.shift? || raise Error.new("timer install requires a workflow name; use packager run --list to see the available workflows")
       raise Error.new("timer install accepts at most one project directory") if args.size > 1
-      raise Error.new("timer install requires --schedule, for example --schedule daily") if schedule.blank?
+      raise Error.new("timer install accepts --schedule only once") if schedules.size > 1
+      schedule = schedules.first?.presence || raise Error.new("timer install requires --schedule, for example --schedule daily")
       project = args[0]? || "."
       settings.status_repository(project)
       # Reports an unknown workflow now rather than at the first run.
@@ -503,7 +506,7 @@ module Packager
       end
       name = args.shift? || raise Error.new("timer uninstall requires a workflow name; use packager timer list to see the installed timers")
       raise Error.new("timer uninstall accepts at most one project directory") if args.size > 1
-      Timer.uninstall(args[0]? || ".", name).each { |path| @stdout.puts("removed #{path}") }
+      Timer.uninstall(args[0]? || ".", name, @stderr).each { |path| @stdout.puts("removed #{path}") }
     end
 
     private def list_timers(args : Array(String)) : Nil
@@ -523,9 +526,11 @@ module Packager
       timers.each do |timer|
         @stdout.puts("#{timer.workflow} in #{timer.project}")
         @stdout.puts("  schedule  #{timer.schedule}")
-        @stdout.puts("  next run  #{timer.next_run || "none"}")
+        @stdout.puts("  next run  #{timer.next_run || (timer.last_run.running? ? "known after the current run" : "none")}")
         @stdout.puts("  last run  #{timer.last_run.to_s.downcase}")
         @stdout.puts("  unit      #{timer.unit}")
+        @stdout.puts("  note      a unit file was changed or removed after the installation; the schedule may differ") if timer.changed
+        @stdout.puts("  note      the project directory no longer exists") unless Dir.exists?(timer.project)
       end
     end
 

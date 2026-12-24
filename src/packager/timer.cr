@@ -16,14 +16,19 @@ module Packager
       Failed
     end
 
-    # An installed timer; *next_run* is `nil` when systemd does not plan one.
+    # An installed timer; *next_run* is `nil` when systemd does not plan one,
+    # which is also the case while the workflow is running.
+    #
+    # *changed* tells that a unit file was edited or removed after the
+    # installation, so that *schedule* may be outdated.
     record Entry,
       unit : String,
       workflow : String,
       project : String,
       schedule : String,
       next_run : String?,
-      last_run : LastRun
+      last_run : LastRun,
+      changed : Bool
 
     # The second line of a unit file. The digest covers everything after it.
     private record Metadata, workflow : String, project : String, schedule : String, digest : String do
@@ -58,6 +63,8 @@ module Packager
         timer   => unit(workflow, root, schedule, timer_body(workflow, root, schedule)),
       }
       previous = contents.keys.to_h { |path| {path, File.exists?(path) ? File.read(path) : nil} }
+      enabled = !previous[timer].nil? && systemctl?("is-enabled", "#{name}.timer")
+      active = !previous[timer].nil? && systemctl?("is-active", "#{name}.timer")
       begin
         Dir.mkdir_p(directory)
         contents.each { |path, content| File.write(path, content) }
@@ -68,7 +75,7 @@ module Packager
         forget_last_run(name)
         systemctl("start", "#{name}.timer")
       rescue ex : Error | IO::Error
-        restore(name, previous)
+        restore(name, previous, enabled, active)
         raise ex
       end
       timer
@@ -78,8 +85,9 @@ module Packager
     #
     # The project may no longer exist. Raises `Error` when there is no timer,
     # or when a unit file was not installed by Packager or was changed since.
-    def self.uninstall(project : String, workflow : String) : Array(String)
-      root = File.exists?(project) ? File.realpath(project) : File.expand_path(project)
+    # Reports to *stderr* when systemd could not reload its units afterwards.
+    def self.uninstall(project : String, workflow : String, stderr : IO = STDERR) : Array(String)
+      root = resolve(project)
       name = unit_name(root, workflow)
       timer = File.join(directory, "#{name}.timer")
       service = File.join(directory, "#{name}.service")
@@ -88,10 +96,21 @@ module Packager
       raise Error.new("there is no timer for the workflow #{workflow} in #{root}") if installed.empty?
       if installed.includes?(timer)
         systemctl("disable", "--now", "#{name}.timer")
-        forget_last_run(name)
+      else
+        # systemd may still know a timer whose file was removed by hand.
+        systemctl?("stop", "#{name}.timer")
+        systemctl?("disable", "#{name}.timer")
       end
+      forget_last_run(name)
       installed.each { |path| File.delete(path) }
-      systemctl("daemon-reload")
+      begin
+        systemctl("daemon-reload")
+      rescue ex : Error
+        # The files are gone, so running the command again could not repeat this.
+        stderr.puts("packager: #{ex.message}; run systemctl --user daemon-reload")
+      end
+      # Otherwise a failed run would show up on the next timer of this name.
+      systemctl?("reset-failed", "#{name}.service")
       installed
     end
 
@@ -100,9 +119,12 @@ module Packager
       return [] of Entry unless Dir.exists?(directory)
       entries = Dir.children(directory).compact_map do |file|
         next unless file.starts_with?("packager-") && file.ends_with?(".timer")
-        next unless metadata = read(File.join(directory, file)).try(&.first)
+        next unless unit = read(File.join(directory, file))
+        metadata, unchanged = unit
+        service = file.rchop(".timer") + ".service"
+        unchanged &&= origin(File.join(directory, service)).packager?
         next_run = properties(file, "NextElapseUSecRealtime")["NextElapseUSecRealtime"]?.presence
-        Entry.new(file, metadata.workflow, metadata.project, metadata.schedule, next_run, last_run(file.rchop(".timer") + ".service"))
+        Entry.new(file, metadata.workflow, metadata.project, metadata.schedule, next_run, last_run(service), !unchanged)
       end
       entries.sort_by! { |entry| {entry.project, entry.workflow} }
     end
@@ -111,6 +133,17 @@ module Packager
       # The XDG specification ignores relative paths.
       config = ENV["XDG_CONFIG_HOME"]?.presence.try { |path| path if path.starts_with?('/') }
       File.join(config || Path.home.join(".config").to_s, "systemd", "user")
+    end
+
+    # Returns the real path of *path*, whose last components may be missing.
+    private def self.resolve(path : String, links : Int32 = 0) : String
+      return File.realpath(path) if File.exists?(path)
+      raise Error.new("too many symbolic links in #{path}") if links > 40
+      path = File.expand_path(path)
+      parent = resolve(File.dirname(path), links + 1)
+      path = File.join(parent, File.basename(path))
+      return path unless File.symlink?(path)
+      resolve(File.expand_path(File.readlink(path), parent), links + 1)
     end
 
     private def self.unit_name(root : String, workflow : String) : String
@@ -140,7 +173,8 @@ module Packager
 
     private def self.service_body(workflow : String, root : String, command : Array(String)) : String
       # The user manager has its own PATH, which often lacks the tools of the shell.
-      path = ENV["PATH"]?.presence.try { |value| value if value.valid_encoding? }
+      path = ENV["PATH"]?.presence
+      raise Error.new("PATH is not valid UTF-8: #{path.inspect}") unless path.nil? || path.valid_encoding?
       String.build do |body|
         body << "[Unit]\nDescription=" << description(workflow, root) << "\n\n"
         body << "[Service]\nType=oneshot\n"
@@ -216,24 +250,27 @@ module Packager
       end
     end
 
-    # Puts the unit files back after a failed installation, as far as possible.
-    private def self.restore(name : String, previous : Hash(String, String?)) : Nil
-      replaced = previous.values.any?
-      systemctl?("disable", "--now", "#{name}.timer") unless replaced
+    # Puts the unit files and the state of the timer back after a failed
+    # installation, as far as possible.
+    private def self.restore(name : String, previous : Hash(String, String?), enabled : Bool, active : Bool) : Nil
+      systemctl?("disable", "--now", "#{name}.timer") unless enabled
       previous.each do |path, content|
         content ? File.write(path, content) : File.delete?(path)
       rescue IO::Error
         # The first failure is the one to report.
       end
       systemctl?("daemon-reload")
-      systemctl?("restart", "#{name}.timer") if replaced
+      systemctl?("restart", "#{name}.timer") if active
     end
 
     private def self.last_run(service : String) : LastRun
-      values = properties(service, "ActiveState", "Result", "ExecMainExitTimestamp")
+      values = properties(service, "ActiveState", "Result", "ExecMainStatus", "ExecMainExitTimestamp")
       return LastRun::Running if values["ActiveState"]? == "activating"
+      # A run that could not be started has no exit time.
+      return LastRun::Failed if values["ActiveState"]? == "failed"
       return LastRun::Unknown unless values["ExecMainExitTimestamp"]?.presence
-      values["Result"]? == "success" ? LastRun::Passed : LastRun::Failed
+      # `systemctl reset-failed` resets the result but not the exit status.
+      values["Result"]? == "success" && values["ExecMainStatus"]? == "0" ? LastRun::Passed : LastRun::Failed
     end
 
     private def self.properties(unit : String, *names : String) : Hash(String, String)
@@ -254,9 +291,11 @@ module Packager
       Command.run!("systemctl", ["--user"] + arguments.to_a, env: {"LC_ALL" => "C"})
     end
 
-    private def self.systemctl?(*arguments : String) : Nil
+    private def self.systemctl?(*arguments : String) : Bool
       systemctl(*arguments)
+      true
     rescue Error
+      false
     end
   end
 end
