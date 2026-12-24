@@ -311,7 +311,7 @@ workflows:
 - `timeout` is a limit in seconds. The step and the processes it started are stopped, and the step counts as failed. It needs `setsid` from util-linux, and such a step has no controlling terminal, so it cannot ask for a password.
 - A missing `directory` or program is a failed step too.
 - Workflows that need a failed one are skipped. Other workflows still run.
-- The run ends with exit status 1 and the first failure. An interrupted run stops the current step with the processes it started and exits with 128 plus the signal number.
+- The run ends with exit status 1 and the first failure. An interrupted run stops the current step with its running child processes and exits with 128 plus the signal number. Without a `timeout`, a daemon that has detached from the step keeps running.
 
 #### Clean checkouts
 
