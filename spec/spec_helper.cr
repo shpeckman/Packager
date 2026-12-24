@@ -46,6 +46,27 @@ def write_manifest(root : String, formats = ["tar.gz", "zip", "run"], bundle = t
   File.write(File.join(root, "packager.json"), manifest.to_pretty_json + '\n')
 end
 
+# Creates a project whose actions run the given shell scripts.
+def create_action_project(root : String, pre : String? = nil, post : String? = nil, files : Array(String)? = nil) : Nil
+  create_project(root)
+  write_manifest(root, formats: ["tar.gz"])
+  path = File.join(root, "packager.json")
+  manifest = Packager::Manifest.from_json(File.read(path))
+  manifest.actions.pre_packaging = [["sh", "-c", pre]] if pre
+  manifest.actions.post_packaging = [["sh", "-c", post]] if post
+  manifest.files = files if files
+  File.write(path, manifest.to_pretty_json + '\n')
+end
+
+# Runs the CLI outside of any GitHub Actions job unless *environment* says otherwise.
+def run_cli(args : Array(String), environment = {"GITHUB_ACTIONS" => "false"}) : {Int32, String, String}
+  output = IO::Memory.new
+  errors = IO::Memory.new
+  status = 0
+  with_environment(environment) { status = Packager::CLI.new(args, output, errors).run }
+  {status, output.to_s, errors.to_s}
+end
+
 def with_environment(values : Hash(String, String), &)
   previous = values.keys.to_h { |key| {key, ENV[key]?} }
   values.each do |key, value|

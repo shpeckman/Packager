@@ -11,16 +11,17 @@ module Packager
 
     getter manifest : Manifest
     getter root : String
+    getter config_path : String
+    getter formats : Array(String)
 
     def initialize(project : String, config : String? = nil, output : String = "dist", formats : Array(String)? = nil, @stdout : IO = STDOUT, @stderr : IO = STDERR)
       @root = File.realpath(project)
       raise Error.new("project is not a directory: #{project}") unless File.directory?(@root)
-      config_path = config ? File.expand_path(config, @root) : ManifestFile.find(@root)
-      unless File.file?(config_path)
-        raise Error.new("manifest not found: #{config_path}; run `packager init #{project}`")
+      @config_path = config ? File.expand_path(config, @root) : ManifestFile.find(@root)
+      unless File.file?(@config_path)
+        raise Error.new("manifest not found: #{@config_path}; run `packager init #{project}`")
       end
-      @manifest = parse_manifest(config_path)
-      @manifest.validate!
+      @manifest = ManifestFile.load(@config_path)
       @formats = formats || @manifest.formats
       validate_formats!
       @output = File.expand_path(output, @root)
@@ -30,17 +31,57 @@ module Packager
     end
 
     # Builds every selected format and writes SHA-256 sidecar files.
+    #
+    # Runs pre-packaging actions first and post-packaging actions last.
     def build : Array(Artifact)
-      runner = ActionRunner.new(@root, @manifest, @output, @formats, @stdout, @stderr)
+      prepare
+      artifacts = package
+      finish(artifacts)
+      artifacts
+    end
+
+    # Creates the output directory and runs the pre-packaging actions.
+    def prepare : Nil
       Dir.mkdir_p(@output)
       runner.run("pre-packaging", @manifest.actions.pre_packaging)
+    end
 
+    # Writes every selected format and its SHA-256 sidecar to the output directory.
+    #
+    # Runs no actions, call `#prepare` first.
+    def package : Array(Artifact)
+      assemble do |pending, workspace|
+        publish(pending, workspace)
+        pending.map { |entry| entry[0] }
+      end
+    end
+
+    # Runs the post-packaging actions for *artifacts*.
+    def finish(artifacts : Array(Artifact)) : Nil
+      runner.run("post-packaging", @manifest.actions.post_packaging, artifacts)
+    end
+
+    # Repeats `#prepare` and packaging, and returns the resulting artifacts without publishing them.
+    #
+    # Each returned path names the published artifact, while the size and hash describe the discarded rebuild.
+    def rebuild : Array(Artifact)
+      prepare
+      assemble { |pending, _| pending.map { |entry| entry[0] } }
+    end
+
+    private def runner : ActionRunner
+      ActionRunner.new(@root, @manifest, @output, @formats, @stdout, @stderr)
+    end
+
+    # The workspace stays inside the output directory so the stager excludes it and
+    # earlier artifacts from every pass.
+    private def assemble(& : Array(Tuple(Artifact, String)), String -> Array(Artifact)) : Array(Artifact)
       stager = Stager.new(@root, @manifest, @output)
       stager.collect
       workspace = File.join(@output, ".packager-#{Random::Secure.hex(12)}")
       staging = File.join(workspace, "root")
       Dir.mkdir(workspace, 0o700)
-      artifacts = begin
+      begin
         Dir.mkdir_p(staging)
         stager.stage(staging)
         pending = @formats.map do |format|
@@ -48,27 +89,10 @@ module Packager
           write_checksum(artifact, staged_path)
           {artifact, staged_path}
         end
-        publish(pending, workspace)
-        pending.map { |entry| entry[0] }
+        yield pending, workspace
       ensure
         FileUtils.rm_rf(workspace)
       end
-      runner.run("post-packaging", @manifest.actions.post_packaging, artifacts)
-      artifacts
-    end
-
-    private def parse_manifest(path : String) : Manifest
-      document = ManifestFile.read(path)
-      errors = ManifestSchema.validate(document)
-      unless errors.empty?
-        details = errors.first(20).map { |error| "  - #{error}" }.join('\n')
-        remaining = errors.size - 20
-        details += "\n  - ... #{remaining} more errors" if remaining > 0
-        raise Error.new("invalid manifest #{path}:\n#{details}")
-      end
-      Manifest.from_json(document.to_json)
-    rescue ex : JSON::ParseException | YAML::ParseException
-      raise Error.new("invalid manifest #{path}: #{ex.message}")
     end
 
     private def validate_formats! : Nil

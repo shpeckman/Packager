@@ -12,8 +12,8 @@ Use Packager to turn a project directory into deterministic `tar.gz` and `zip` a
 1. Run `packager init [PROJECT]` to create a manifest. Interactive gum prompts are the default in a real terminal; use `--no-interactive` for defaults or automation.
 2. Edit `packager.json` or `packager.yml` to select files, formats, dependencies, installer settings, and actions.
 3. Optionally run `packager schema --output packager.schema.json` and reference it with `$schema` in the manifest.
-4. Run `packager build [PROJECT]` from any directory.
-5. Run `packager inspect ARTIFACT [--json]` and `packager verify ARTIFACT [--require-checksum]` before publishing.
+4. Run `packager check [PROJECT]` to validate the manifest, then `packager build [PROJECT]`, from any directory.
+5. Run `packager inspect ARTIFACT [--json]` and `packager verify ARTIFACT... [--require-checksum]` before publishing. In CI jobs, run `packager ci [PROJECT]` instead of separate build and verify steps.
 6. Install the `.run` artifact with an explicit user-local prefix when system installation is not intended.
 
 ## Manifest selection
@@ -82,11 +82,18 @@ Actions execute arbitrary programs with the current user's permissions. Review m
 packager build
 packager build --format tar.gz --format run --output dist
 packager build -f tar.gz,zip --config packager.yml
+packager build --json
+packager ci --reproducible
+packager ci --tag v1.0.0
 packager inspect dist/my-app-1.0.0.tar.gz --json
 packager verify dist/my-app-1.0.0.run --require-checksum
 ```
 
 Builds write SHA-256 sidecars. Verification checks archive integrity and the sidecar when present; `--require-checksum` rejects a missing sidecar. Builds normalize ordering, ownership, modes, and timestamps; archive-tool environments are sanitized and ZIP timestamps use UTC. Keep archive-tool versions consistent when comparing digests.
+
+`build --json` writes the artifact list to stdout and all logs to stderr.
+
+`packager ci` accepts every build option. It validates the manifest and tag, runs pre-packaging actions, builds, verifies every artifact with its sidecar, and runs post-packaging actions only after all checks pass. `--tag` requires the manifest version, with or without a leading `v`; pass `$GITHUB_REF_NAME` only in tag jobs. `--reproducible` runs pre-packaging actions and packaging a second time in the same tree and compares digests, so an incremental build command that skips finished work leaves compilation unchecked. In GitHub Actions it also writes error annotations, a job summary, and the step outputs `name`, `version`, and `artifacts`.
 
 ## Installation
 

@@ -19,7 +19,9 @@ module Packager
     end
 
     # Verifies archive integrity and, when present, the SHA-256 sidecar.
-    def self.verify(path : String) : Bool
+    #
+    # Returns `false` when the sidecar is absent, or raises `Error` if *require_checksum* is `true`.
+    def self.verify(path : String, require_checksum : Bool = false) : Bool
       ensure_artifact!(path)
       File.open(File::NULL, "w") do |null|
         case type(path)
@@ -35,7 +37,10 @@ module Packager
       end
 
       sidecar = path + ".sha256"
-      return false unless File.file?(sidecar)
+      unless File.file?(sidecar)
+        raise Error.new("checksum sidecar not found: #{sidecar}") if require_checksum
+        return false
+      end
       fields = File.read(sidecar).strip.split(/\s+/)
       unless fields.size == 2 && fields[0].matches?(/\A[0-9a-f]{64}\z/)
         raise Error.new("invalid checksum sidecar: #{sidecar}")

@@ -674,4 +674,159 @@ describe Packager do
     output.to_s.should eq("captured")
     result.output.should eq("diagnostic")
   end
+
+  it "checks a manifest without building" do
+    with_project do |root|
+      create_project(root)
+      status, output, _ = run_cli(["check", root])
+      status.should eq(0)
+      output.should contain("package: demo 1.2.0")
+      output.should contain("formats: tar.gz, zip, run")
+      Dir.exists?(File.join(root, "dist")).should be_false
+
+      File.write(File.join(root, "packager.json"), %({"name": "demo", "version": "1.2.0", "formats": ["rar"]}))
+      status, _, errors = run_cli(["check", root])
+      status.should eq(1)
+      errors.should contain("invalid manifest")
+    end
+  end
+
+  it "keeps stdout to one JSON document when build actions print" do
+    with_project do |root|
+      create_action_project(root, pre: "echo noise", post: "echo noise")
+      status, output, errors = run_cli(["build", root, "--json"])
+      status.should eq(0)
+      errors.should contain("noise")
+      document = JSON.parse(output)
+      document["name"].as_s.should eq("demo")
+      document["version"].as_s.should eq("1.2.0")
+      artifact = document["artifacts"][0]
+      artifact["format"].as_s.should eq("tar.gz")
+      artifact["bytes"].as_i64.should eq(File.size(artifact["path"].as_s))
+      artifact["sha256"].as_s.should eq(Packager::Checksum.file(artifact["path"].as_s))
+    end
+  end
+
+  it "verifies several artifacts and reports every failure" do
+    with_project do |root|
+      create_project(root)
+      paths = Packager::Builder.new(root).build.map(&.path)
+      status, output, _ = run_cli(["verify"] + paths + ["--require-checksum"])
+      status.should eq(0)
+      paths.each { |path| output.should contain("valid: #{path}") }
+
+      File.delete("#{paths[0]}.sha256")
+      File.delete("#{paths[2]}.sha256")
+      status, output, errors = run_cli(["verify"] + paths + ["--require-checksum"])
+      status.should eq(1)
+      output.should contain("valid: #{paths[1]}")
+      errors.should contain("checksum sidecar not found: #{paths[0]}.sha256")
+      errors.should contain("checksum sidecar not found: #{paths[2]}.sha256")
+    end
+  end
+
+  it "accepts a CI tag with or without a leading v" do
+    with_project do |root|
+      create_action_project(root)
+      ["1.2.0", "v1.2.0"].each do |tag|
+        status, output, _ = run_cli(["ci", root, "--tag", tag])
+        status.should eq(0)
+        output.should contain("tag #{tag} matches version 1.2.0")
+      end
+    end
+  end
+
+  it "rejects a mismatched CI tag before running actions" do
+    with_project do |root|
+      create_action_project(root, pre: "touch ran")
+      ["v1.2.1", "vv1.2.0", "main"].each do |tag|
+        status, _, errors = run_cli(["ci", root, "--tag", tag])
+        status.should eq(1)
+        errors.should contain("does not match manifest version")
+      end
+      File.exists?(File.join(root, "ran")).should be_false
+      Dir.exists?(File.join(root, "dist")).should be_false
+    end
+  end
+
+  it "repeats only pre-packaging actions for the CI reproducibility check" do
+    with_project do |root|
+      create_action_project(root, pre: "echo pre >> actions.log", post: "echo post >> actions.log")
+      status, output, _ = run_cli(["ci", root, "--reproducible"])
+      status.should eq(0)
+      output.should contain("reproducible: 1 artifacts match a second build")
+      File.read_lines(File.join(root, "actions.log")).should eq(["pre", "pre", "post"])
+      Dir.children(File.join(root, "dist")).sort.should eq(["demo-1.2.0.tar.gz", "demo-1.2.0.tar.gz.sha256"])
+    end
+  end
+
+  it "keeps published artifacts out of the CI rebuild" do
+    with_project do |root|
+      create_action_project(root, files: ["**"])
+      status, _, errors = run_cli(["ci", root, "--reproducible", "--output", "release"])
+      errors.should eq("")
+      status.should eq(0)
+    end
+  end
+
+  it "fails CI on differing builds and skips post-packaging actions" do
+    with_project do |root|
+      create_action_project(root, pre: "echo change >> assets/data.txt", post: "touch published")
+      status, _, errors = run_cli(["ci", root, "--reproducible"])
+      status.should eq(1)
+      errors.should contain("build is not reproducible")
+      errors.should contain("tar.gz: first")
+      File.exists?(File.join(root, "published")).should be_false
+      File.exists?(File.join(root, "dist/demo-1.2.0.tar.gz")).should be_true
+    end
+  end
+
+  it "fails CI when the rebuild changes a published artifact" do
+    with_project do |root|
+      create_action_project(root, pre: "for file in dist/*.tar.gz; do if test -f \"$file\"; then echo damage >> \"$file\"; fi; done")
+      status, _, errors = run_cli(["ci", root, "--reproducible"])
+      status.should eq(1)
+      errors.should contain("published artifact changed during the rebuild")
+    end
+  end
+
+  it "reports CI results to GitHub Actions" do
+    with_project do |root|
+      create_action_project(root, pre: "echo noise")
+      outputs = File.join(root, "github-output")
+      summary = File.join(root, "github-summary")
+      File.write(outputs, "earlier=1\n")
+      environment = {"GITHUB_ACTIONS" => "true", "GITHUB_OUTPUT" => outputs, "GITHUB_STEP_SUMMARY" => summary}
+      status, output, _ = run_cli(["ci", root, "--json"], environment)
+      status.should eq(0)
+      artifact = JSON.parse(output)["artifacts"][0]
+
+      lines = File.read_lines(outputs)
+      lines[0].should eq("earlier=1")
+      values = lines[1..].each_slice(3).to_h do |(header, value, delimiter)|
+        name, _, expected = header.partition("<<")
+        delimiter.should eq(expected)
+        {name, value}
+      end
+      values.should eq({"name" => "demo", "version" => "1.2.0", "artifacts" => artifact["path"].as_s})
+      File.read(summary).should contain("| `demo-1.2.0.tar.gz` | #{artifact["bytes"]} | `#{artifact["sha256"]}` |")
+    end
+  end
+
+  it "annotates CI failures in GitHub Actions" do
+    with_project do |root|
+      create_action_project(root)
+      environment = {"GITHUB_ACTIONS" => "true", "GITHUB_OUTPUT" => "", "GITHUB_STEP_SUMMARY" => ""}
+      status, output, errors = run_cli(["ci", root, "--json", "--tag", "9%\n::warning::x"], environment)
+      status.should eq(1)
+      output.should eq("")
+      reported = errors.lines.find!(&.starts_with?("::error title=packager::"))
+      reported.should contain("9%25")
+      errors.lines.any?(&.starts_with?("::warning")).should be_false
+
+      log = IO::Memory.new
+      Packager::GitHub.new(log).error("50%\r\n::warning::x")
+      log.to_s.should eq("::error title=packager::50%25%0D%0A::warning::x\n")
+    end
+  end
 end
