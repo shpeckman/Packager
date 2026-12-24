@@ -107,6 +107,7 @@ workflows:
 - `secrets` lists names of environment variables that must be set. Their values are masked in output. Never write a secret value into the manifest.
 - `--status` sets the GitHub commit status `packager/WORKFLOW` through `gh`. It needs `--clean` or `--revision` and a commit that is already on GitHub. Statuses are visible to others, so use it only when the user asks.
 - `packager hook install NAME` writes a `pre-push` hook that tests the newest commit of each pushed branch or tag in a clean checkout and stops the push on failure. With `--status` it reports passed commits after the push. It changes the user's repository, so install it only when the user asks. `packager hook uninstall` removes it. A hook that was changed after its installation is neither replaced nor removed.
+- `packager timer install NAME --schedule WHEN` runs the workflow on a systemd calendar schedule (`daily`, `'Mon..Fri 09:00'`) with a user timer. It accepts `--config`, `--clean`, `--revision`, `--jobs`, and `--status`. `packager timer list` shows all timers with their next and last run, `packager timer uninstall NAME [PROJECT]` removes one. Steps get the `PATH` from the installation but no other shell variables.
 - `build` and `ci` never start workflows. Packager 0.5.0 and older reject manifests with `workflows`; later versions reject workflow fields they do not know.
 
 Workflow steps have the same trust boundary as actions.
@@ -126,6 +127,9 @@ packager run test --clean
 packager run test --clean --status
 packager hook install test
 packager hook uninstall
+packager timer install test --schedule daily
+packager timer list
+packager timer uninstall test
 packager run test --jobs 4
 packager inspect dist/my-app-1.0.0.tar.gz --json
 packager verify dist/my-app-1.0.0.run --require-checksum

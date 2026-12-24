@@ -403,6 +403,27 @@ packager hook install test --jobs 4 --status
 - Both commands leave a `pre-push` hook alone that Packager did not install or that was changed since. Hook directories shared through the global or system Git configuration are refused.
 - `git push --no-verify` skips the hook, so it does not replace checks that GitHub enforces.
 
+#### Timers
+
+`packager timer install` runs a workflow on a schedule, with a systemd user timer:
+
+```sh
+packager timer install test --schedule daily
+packager timer install test path/to/project --schedule 'Mon..Fri 09:00' --clean --status
+packager timer list
+packager timer uninstall test path/to/project
+```
+
+- `--schedule` takes a systemd calendar expression. `systemd-analyze calendar 'Mon..Fri 09:00'` shows when one runs next. Runs may start up to a minute late.
+- `--config`, `--clean`, `--revision`, `--jobs`, and `--status` work as in `packager run`. Without `--clean` or `--revision` the workflow runs in the project directory as it is at that time.
+- Each workflow of a project has at most one timer. Installing it again replaces the schedule and the options.
+- A run that was missed while the computer was off is caught up once. A run is skipped while the previous one is still going.
+- Steps get the `PATH` of the shell that installed the timer, but no other variables of that shell. Install the timer again after moving the project or `packager`, or after changing `PATH`.
+- Pass secrets with `systemctl --user edit UNIT.service`, where `UNIT.timer` is the unit that `packager timer list` shows. Add a `[Service]` section with `EnvironmentFile=/path/to/file`, and make that file readable only by you. `timer uninstall` keeps this addition.
+- `journalctl --user -u UNIT.service` shows the output.
+- User timers run only while you are logged in, unless you enable lingering with `loginctl enable-linger`.
+- Unit files that were changed after their installation are neither replaced nor removed.
+
 ### Reproducibility
 
 With identical archive-tool versions, selected contents, paths, executable bits, manifest metadata, and Packager version, builds produce byte-identical artifacts. Files are sorted, non-executable modes become `0644`, executable modes become `0755`, ownership is normalized, and timestamps are fixed at `2000-01-01 00:00:00 UTC`. Archiver option environment variables are cleared, ZIP builds use UTC, and temporary workspaces are private to the current user.
@@ -457,6 +478,9 @@ packager run test --jobs 4
 packager run test --clean --status
 packager hook install test
 packager hook uninstall
+packager timer install test --schedule daily
+packager timer list
+packager timer uninstall test
 ```
 
 Export the manifest schema:
@@ -540,7 +564,7 @@ Pass the tag only in jobs triggered by a tag. On branch pushes `GITHUB_REF_NAME`
 - run: packager run test
 ```
 
-On GitHub Actions, GitHub provides triggers, runners, and the values of secrets. Pass those that a workflow declares in the step's `env`. To run a workflow without GitHub Actions, use the [push hook](#push-hook).
+On GitHub Actions, GitHub provides triggers, runners, and the values of secrets. Pass those that a workflow declares in the step's `env`. To run a workflow without GitHub Actions, use the [push hook](#push-hook) or a [timer](#timers).
 
 ## Linux installer
 
