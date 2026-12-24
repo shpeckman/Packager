@@ -33,6 +33,34 @@ module Packager
       raise Error.new("could not run #{command}: #{ex.message}")
     end
 
+    # Runs *command* with its output streamed to *stdout* and *stderr*.
+    #
+    # Returns `nil` on success, otherwise the exit status or signal as text.
+    def self.stream(command : Array(String), chdir : String, env : Process::Env, stdout : IO, stderr : IO) : String?
+      status = Process.run(
+        command.first,
+        command[1..],
+        chdir: chdir,
+        env: env,
+        input: Process::Redirect::Close,
+        output: stdout,
+        error: stderr
+      )
+      return if status.success?
+      return "status #{status.exit_code}" if status.normal_exit?
+      # Newer Crystal deprecates `exit_signal`, older releases lack `exit_signal?`.
+      {% if Process::Status.has_method?(:exit_signal?) %}
+        "signal #{status.exit_signal? || "unknown"}"
+      {% else %}
+        "signal #{status.exit_signal}"
+      {% end %}
+    end
+
+    # Returns *command* with every argument quoted.
+    def self.display(command : Array(String)) : String
+      command.map(&.inspect).join(' ')
+    end
+
     def self.run!(command : String, args : Array(String), chdir : String? = nil, input : IO? = nil, env : Process::Env = nil, stdout : IO? = nil) : String
       result = run(command, args, chdir, input, env, stdout)
       unless result.status.success?

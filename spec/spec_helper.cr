@@ -98,3 +98,9 @@ def create_project(root : String) : Nil
   File.write(File.join(root, "vendor/example/library.txt"), "dependency\n")
   write_manifest(root)
 end
+
+# Writes a manifest called demo 1.2.0 whose workflows are given as YAML in *workflows*.
+def create_workflow_project(root : String, workflows : String) : Nil
+  File.write(File.join(root, "README.md"), "demo\n")
+  File.write(File.join(root, "packager.yml"), "name: demo\nversion: 1.2.0\nfiles: [README.md]\nworkflows:\n#{workflows.gsub(/^/m, "  ")}\n")
+end

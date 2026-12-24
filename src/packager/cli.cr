@@ -11,6 +11,8 @@ module Packager
       packager check [PROJECT] [--config PATH]
       packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--json]
       packager ci [PROJECT] [--tag TAG] [--reproducible] [BUILD OPTIONS]
+      packager run NAME [PROJECT] [--config PATH] [--dry-run]
+      packager run --list [PROJECT] [--config PATH]
       packager schema [--output PATH]
       packager skill
       packager inspect ARTIFACT [--json]
@@ -69,6 +71,8 @@ module Packager
         build(args)
       when "ci"
         ci(args)
+      when "run"
+        workflow(args)
       when "schema"
         schema(args)
       when "skill"
@@ -197,16 +201,65 @@ module Packager
       end
       raise Error.new("ci accepts at most one project directory") if args.size > 1
       github = GitHub.detect(@stderr)
-      begin
+      annotate(github) do
         log = log(settings.json?)
         builder = settings.builder(args[0]? || ".", log, @stderr)
         report = Report.new(builder.manifest, CI.new(builder, tag, reproducible, log).run)
         github.try(&.publish(report))
         report.write(@stdout, settings.json?)
-      rescue ex : Error | IO::Error
-        github.try(&.error(ex.message || ex.class.name))
-        raise ex
       end
+    end
+
+    private def workflow(args : Array(String)) : Nil
+      config : String? = nil
+      list = false
+      dry_run = false
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager run NAME [PROJECT] [--config PATH] [--dry-run]\n       packager run --list [PROJECT] [--config PATH]"
+        options.on("--list", "List the workflows in the manifest") { list = true }
+        options.on("--dry-run", "Show the steps without running them") { dry_run = true }
+        options.on("--config PATH", "Manifest path relative to the project") { |value| config = value }
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      if help
+        @stdout.puts(parser)
+        return
+      end
+      # Group markers must share a stream with the step output to stay in order.
+      github = GitHub.detect(@stdout) unless list || dry_run
+      annotate(github) do
+        name = list ? nil : args.shift?
+        raise Error.new("run requires a workflow name; use packager run --list to see the available workflows") unless list || name
+        raise Error.new("run accepts at most one project directory") if args.size > 1
+        builder = Builder.new(args[0]? || ".", config, stdout: @stdout, stderr: @stderr)
+        if name
+          runner = WorkflowRunner.new(builder.root, builder.manifest, @stdout, @stderr, github)
+          dry_run ? runner.preview(name) : runner.run(name)
+        else
+          list_workflows(builder.manifest.workflows)
+        end
+      end
+    end
+
+    private def list_workflows(workflows : Hash(String, Workflow)) : Nil
+      if workflows.empty?
+        @stdout.puts("no workflows defined")
+        return
+      end
+      width = workflows.keys.max_of(&.size)
+      workflows.each do |name, workflow|
+        @stdout.puts("#{name.ljust(width)}  #{workflow.description}".rstrip)
+      end
+    end
+
+    # Reports a failure to GitHub before the command exits.
+    private def annotate(github : GitHub?, & : ->) : Nil
+      yield
+    rescue ex : Error | IO::Error
+      github.try(&.error(ex.message || ex.class.name))
+      raise ex
     end
 
     # Keeps stdout free for the JSON document.

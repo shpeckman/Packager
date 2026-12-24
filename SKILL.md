@@ -76,6 +76,33 @@ Action environment:
 
 Actions execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects. Prefer detached signatures over modifying artifacts after checksum generation.
 
+## Named workflows
+
+Define reusable command sequences for local use and CI:
+
+```yaml
+workflows:
+  test:
+    description: Run the test suite
+    steps:
+      - run: [make, test]
+  release:
+    needs: [test]
+    env: { MODE: release }
+    steps:
+      - name: Package
+        run: [packager, ci, --reproducible]
+```
+
+- Workflow fields: `description`, `needs`, `env`, and required `steps`. Step fields: required `run`, plus `name`, `env`, and `directory` relative to the project root.
+- `packager run NAME` runs `needs` first, each workflow once, and stops at the first failed step with exit status 1. `--dry-run` prints the steps, `--list` prints the workflows.
+- `run` is an argument array without implicit shell. `packager` as executable means the running binary; pass `--config` in that step when the manifest is not the default one.
+- `env` values must be strings (`PORT: "8080"`). Step values override workflow values. Names starting with `PACKAGER_` are reserved.
+- Steps receive `PACKAGER_PROJECT`, `PACKAGER_NAME`, `PACKAGER_VERSION`, and `PACKAGER_WORKFLOW`.
+- `build` and `ci` never start workflows. Packager 0.5.0 and older reject manifests with `workflows`.
+
+Workflow steps have the same trust boundary as actions.
+
 ## Build and verification commands
 
 ```sh
@@ -85,6 +112,8 @@ packager build -f tar.gz,zip --config packager.yml
 packager build --json
 packager ci --reproducible
 packager ci --tag v1.0.0
+packager run --list
+packager run release
 packager inspect dist/my-app-1.0.0.tar.gz --json
 packager verify dist/my-app-1.0.0.run --require-checksum
 ```

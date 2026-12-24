@@ -246,7 +246,48 @@ Actions inherit the current environment plus these overrides:
 | `PACKAGER_FORMATS`   | Comma-separated selected formats, including CLI overrides             |
 | `PACKAGER_ARTIFACTS` | Newline-separated absolute artifact paths; empty during pre-packaging |
 
-**Trust boundary:** actions execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects.
+**Trust boundary:** actions and workflow steps execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects or running their workflows.
+
+### Workflows
+
+Workflows are named command sequences that run the same way on a workstation and in any CI system:
+
+```yaml
+workflows:
+  test:
+    description: Run the test suite
+    steps:
+      - run: [make, test]
+  release:
+    needs: [test]
+    env:
+      MODE: release
+    steps:
+      - name: Build
+        run: [make, all]
+        directory: native
+      - name: Package
+        run: [packager, ci, --reproducible]
+```
+
+```sh
+packager run --list
+packager run release --dry-run
+packager run release
+```
+
+- `needs` names workflows to run first. Each workflow runs once, in the listed order.
+- `run` is an argument array without implicit shell interpretation. Use `["sh", "-c", "..."]` when shell syntax is necessary.
+- The executable name `packager` means the running Packager binary. Such a step does not inherit `--config`; pass it in the step when needed.
+- `directory` is relative to the project root, which is the default.
+- `env` can be set on a workflow and on a step; the step wins. Values must be strings, so quote numbers and booleans: `PORT: "8080"`. Names starting with `PACKAGER_` are reserved.
+- A needed workflow uses its own `env`, not the one of the workflow that needs it.
+
+Every step receives `PACKAGER_PROJECT`, `PACKAGER_NAME`, `PACKAGER_VERSION`, and `PACKAGER_WORKFLOW`. Standard input is closed.
+
+The first failed step stops the run with exit status 1. Unknown `needs`, dependency cycles, and invalid steps are manifest errors, so nothing runs and `packager check` reports them. `packager build` and `packager ci` never start workflows.
+
+Packager 0.5.0 and older reject manifests that contain `workflows`.
 
 ### Reproducibility
 
@@ -289,6 +330,14 @@ packager build --json
 ```
 
 The document holds `name`, `version`, and `artifacts` with `format`, `path`, `bytes`, and `sha256`. Action output and logs go to standard error.
+
+Run a workflow from the manifest:
+
+```sh
+packager run --list
+packager run test
+packager run test path/to/project --config packager.yml
+```
 
 Export the manifest schema:
 
@@ -364,6 +413,14 @@ Pass the tag only in jobs triggered by a tag. On branch pushes `GITHUB_REF_NAME`
 - if: github.ref_type == 'tag'
   run: packager ci --tag "$GITHUB_REF_NAME"
 ```
+
+`packager run` works in jobs too. It puts each step in a collapsible log group and reports a failed step as an error annotation:
+
+```yaml
+- run: packager run test
+```
+
+GitHub still provides triggers, runners, and secrets.
 
 ## Linux installer
 

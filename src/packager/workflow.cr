@@ -1,0 +1,99 @@
+require "json"
+require "json-schema"
+
+module Packager
+  # Describes a named sequence of commands that can depend on other workflows.
+  class Workflow
+    include JSON::Serializable
+    include JSON::Serializable::Strict
+    include ManifestRules
+
+    # Prefix of the environment variables set by Packager.
+    RESERVED_PREFIX = "PACKAGER_"
+
+    @[JSON::Field(description: "Text shown by packager run --list")]
+    property description : String = ""
+    @[JSON::Field(description: "Workflows that must succeed first, in this order")]
+    property needs : Array(String) = [] of String
+    @[JSON::Field(description: "Environment variables for every step")]
+    property env : Hash(String, String) = {} of String => String
+    @[JSON::Field(description: "Commands to run in order")]
+    property steps : Array(Step)
+
+    def initialize(@steps : Array(Step))
+    end
+
+    # Returns the names of the workflows to run for *name*, dependencies first and each one once.
+    #
+    # Raises `Error` when a workflow is unknown or the dependencies form a cycle.
+    def self.order(workflows : Hash(String, Workflow), name : String) : Array(String)
+      order = [] of String
+      visit(workflows, name, [] of String, order)
+      order
+    end
+
+    private def self.visit(workflows : Hash(String, Workflow), name : String, path : Array(String), order : Array(String)) : Nil
+      return if order.includes?(name)
+      if start = path.index(name)
+        raise Error.new("workflow needs form a cycle: #{(path[start..] + [name]).join(" -> ")}")
+      end
+      unless workflow = workflows[name]?
+        raise Error.new("workflow #{path.last.inspect} needs unknown workflow #{name.inspect}") unless path.empty?
+        raise Error.new("unknown workflow #{name.inspect}; use packager run --list to see the available workflows")
+      end
+      path.push(name)
+      workflow.needs.each { |need| visit(workflows, need, path, order) }
+      path.pop
+      order << name
+    end
+
+    # Raises `Error` when the workflow called *name* breaks a manifest rule.
+    def validate!(name : String) : Nil
+      unless name.matches?(/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/)
+        raise Error.new("workflow name must start with an alphanumeric character and contain only alphanumerics, '.', '_' or '-': #{name.inspect}")
+      end
+      label = "workflow #{name.inspect}"
+      raise Error.new("#{label} must contain at least one step") if @steps.empty?
+      validate_environment!(@env, label)
+      @steps.each_with_index do |step, index|
+        step_label = "#{label} step #{index + 1}"
+        raise Error.new("#{step_label} must not have an empty command") if step.run.empty?
+        validate_executable!(step.run, step_label)
+        validate_environment!(step.env, step_label)
+        if directory = step.directory
+          validate_relative_path!(directory, "#{step_label} directory")
+        end
+      end
+    end
+
+    private def validate_environment!(env : Hash(String, String), label : String) : Nil
+      env.each do |key, value|
+        if key.empty? || key.includes?('=') || key.includes?('\0')
+          raise Error.new("#{label} has an invalid environment variable name: #{key.inspect}")
+        end
+        if key.starts_with?(RESERVED_PREFIX)
+          raise Error.new("#{label} must not set #{key}; names starting with #{RESERVED_PREFIX} are reserved")
+        end
+        raise Error.new("#{label} environment variable #{key} must not contain null bytes") if value.includes?('\0')
+      end
+    end
+
+    # Describes one command of a workflow.
+    class Step
+      include JSON::Serializable
+      include JSON::Serializable::Strict
+
+      @[JSON::Field(description: "Executable and arguments, run without a shell")]
+      property run : Array(String)
+      @[JSON::Field(description: "Text shown in logs and errors")]
+      property name : String = ""
+      @[JSON::Field(description: "Environment variables that override those of the workflow")]
+      property env : Hash(String, String) = {} of String => String
+      @[JSON::Field(description: "Project-relative working directory")]
+      property directory : String? = nil
+
+      def initialize(@run : Array(String))
+      end
+    end
+  end
+end

@@ -33,11 +33,10 @@ module Packager
       actions["additionalProperties"] = JSON::Any.new(false)
       actions.delete("required")
       actions["properties"].as_h.each_value do |commands|
-        command = commands.as_h["items"].as_h
-        command["minItems"] = JSON::Any.new(1_i64)
-        command["prefixItems"] = JSON.parse([{type: "string", minLength: 1}].to_json)
-        command["items"] = JSON.parse({type: "string"}.to_json)
+        constrain_command(commands.as_h["items"])
       end
+
+      constrain_workflows(properties["workflows"])
 
       installer = properties["installer"].as_h
       installer["additionalProperties"] = JSON::Any.new(false)
@@ -48,6 +47,33 @@ module Packager
     # Returns all schema violations in *document*.
     def self.validate(document : JSON::Any) : Array(JSON::Schema::Error)
       JSON::Schema::Validator.new(document()).validate(document)
+    end
+
+    private def self.constrain_workflows(schema : JSON::Any) : Nil
+      workflows = schema.as_h
+      workflows["propertyNames"] = JSON.parse({pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"}.to_json)
+      workflow = workflows["additionalProperties"].as_h
+      workflow["additionalProperties"] = JSON::Any.new(false)
+      workflow["required"] = string_array(["steps"])
+      constrain_environment(workflow["properties"]["env"])
+      steps = workflow["properties"]["steps"].as_h
+      steps["minItems"] = JSON::Any.new(1_i64)
+      step = steps["items"].as_h
+      step["additionalProperties"] = JSON::Any.new(false)
+      step["required"] = string_array(["run"])
+      constrain_command(step["properties"]["run"])
+      constrain_environment(step["properties"]["env"])
+    end
+
+    private def self.constrain_environment(schema : JSON::Any) : Nil
+      schema.as_h["propertyNames"] = JSON.parse({pattern: "^(?!#{Workflow::RESERVED_PREFIX})[^=]+$"}.to_json)
+    end
+
+    private def self.constrain_command(schema : JSON::Any) : Nil
+      command = schema.as_h
+      command["minItems"] = JSON::Any.new(1_i64)
+      command["prefixItems"] = JSON.parse([{type: "string", minLength: 1}].to_json)
+      command["items"] = JSON.parse({type: "string"}.to_json)
     end
 
     private def self.constrain_patterns(schema : JSON::Any, min_items : Bool = false) : Nil

@@ -6,6 +6,7 @@ module Packager
   class Manifest
     include JSON::Serializable
     include JSON::Serializable::Strict
+    include ManifestRules
 
     @[JSON::Field(key: "$schema", description: "Optional JSON Schema document used by editors")]
     property schema : String? = nil
@@ -26,6 +27,8 @@ module Packager
     property dependencies : Dependencies = Dependencies.new
     property installer : Installer = Installer.new
     property actions : Actions = Actions.new
+    @[JSON::Field(ignore_serialize: workflows.empty?, description: "Named command sequences started with packager run")]
+    property workflows : Hash(String, Workflow) = {} of String => Workflow
 
     def initialize(@name : String, @version : String)
     end
@@ -68,12 +71,11 @@ module Packager
       {@actions.pre_packaging, @actions.post_packaging}.each do |commands|
         commands.each do |command|
           raise Error.new("actions must not contain empty commands") if command.empty?
-          raise Error.new("action executable must not be empty") if command.first.empty?
-          if command.any? { |argument| argument.includes?('\0') }
-            raise Error.new("action arguments must not contain null bytes")
-          end
+          validate_executable!(command, "action")
         end
       end
+      @workflows.each { |name, workflow| workflow.validate!(name) }
+      @workflows.each_key { |name| Workflow.order(@workflows, name) }
     end
 
     private def validate_source_pattern!(pattern : String) : Nil
@@ -84,20 +86,6 @@ module Packager
       end
       if pattern.includes?('\n') || pattern.includes?('\r') || pattern.includes?('\0')
         raise Error.new("source pattern must not contain control characters: #{pattern.inspect}")
-      end
-    end
-
-    private def validate_relative_path!(path : String, label : String) : Nil
-      raise Error.new("#{label} must not be empty") if path.empty?
-      raise Error.new("#{label} must be relative: #{path.inspect}") if path.starts_with?('/')
-      if path.split('/').includes?("..") || path == "."
-        raise Error.new("#{label} must not contain '.' or '..' path components: #{path.inspect}")
-      end
-      if path.split('/').any?(&.empty?) || path.split('/').includes?(".")
-        raise Error.new("#{label} must be a clean relative path: #{path.inspect}")
-      end
-      if path.includes?('\n') || path.includes?('\r') || path.includes?('\0')
-        raise Error.new("#{label} must not contain control characters")
       end
     end
 
