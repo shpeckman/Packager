@@ -20,6 +20,8 @@ module Packager
     property matrix : Hash(String, Array(String)) = {} of String => Array(String)
     @[JSON::Field(description: "Environment variables for every step")]
     property env : Hash(String, String) = {} of String => String
+    @[JSON::Field(description: "Names of environment variables that must be set and are masked in output")]
+    property secrets : Array(String) = [] of String
     @[JSON::Field(description: "Commands to run in order")]
     property steps : Array(Step)
 
@@ -57,6 +59,7 @@ module Packager
       end
       label = "workflow #{name.inspect}"
       raise Error.new("#{label} must contain at least one step") if @steps.empty?
+      validate_secrets!(label)
       Matrix.validate!(@matrix, label)
       # Rules apply to the final values, which a matrix value can change.
       Matrix.legs(@matrix).each do |leg|
@@ -105,6 +108,16 @@ module Packager
         raise Error.new("#{label} must not set #{name}; names starting with #{RESERVED_PREFIX} are reserved")
       end
       raise Error.new("#{label} environment variable #{name} must not contain null bytes") if value.includes?('\0')
+    end
+
+    private def validate_secrets!(label : String) : Nil
+      @secrets.each do |name|
+        Workflow.validate_variable!(name, "", "#{label} secrets")
+        if @env.has_key?(name) || @steps.any?(&.env.has_key?(name))
+          raise Error.new("#{label} must not set its secret #{name} in env")
+        end
+      end
+      raise Error.new("#{label} secrets must be unique") unless @secrets.uniq.size == @secrets.size
     end
 
     private def validate_environment!(env : Hash(String, String), label : String) : Nil

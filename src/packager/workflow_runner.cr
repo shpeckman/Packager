@@ -1,5 +1,6 @@
 require "./job_log"
 require "./job_runner"
+require "./masker"
 require "./workflow_plan"
 
 module Packager
@@ -33,9 +34,12 @@ module Packager
     # Runs the workflow *name* after the workflows it needs.
     #
     # Workflows that need a failed one are skipped. Raises `Error` with the
-    # first failure once the others are done, and `Interrupted` when cancelled.
+    # first failure once the others are done, or before any step when a secret
+    # is not set, and `Interrupted` when cancelled.
     def run(name : String) : Nil
       pending = WorkflowPlan.new(@manifest.workflows, name).jobs
+      missing = load_secrets(pending)
+      raise Error.new("secrets not set in the environment: #{missing.join(", ")}") unless missing.empty?
       buffered = @parallel > 1 && pending.size > 1
       # Jobs left per workflow; a workflow is done once it has no entry.
       unfinished = pending.map(&.name).tally
@@ -48,7 +52,7 @@ module Packager
         loop do
           while running < @parallel && (job = take_ready(pending, unfinished))
             if blocker = job.workflow.needs.find { |need| failed.includes?(need) }
-              @stdout.puts("workflow #{job.label} skipped: #{blocker} did not succeed")
+              @stdout.puts(mask("workflow #{job.label} skipped: #{blocker} did not succeed"))
               failed << job.name
               finish(unfinished, job)
             else
@@ -91,14 +95,32 @@ module Packager
 
     # Writes the steps that `#run` would execute, without running them.
     def preview(name : String) : Nil
-      WorkflowPlan.new(@manifest.workflows, name).jobs.each do |job|
+      jobs = WorkflowPlan.new(@manifest.workflows, name).jobs
+      load_secrets(jobs)
+      jobs.each do |job|
         job.steps.each_with_index do |step, index|
-          @stdout << job.position(index) << ": " << Command.display(step.run)
-          step.directory.try { |path| @stdout << " (in " << path << ')' }
+          command = Command.display(step.run.map { |argument| mask(argument) })
+          @stdout << mask("#{job.position(index)}: #{command}")
+          step.directory.try { |path| @stdout << mask(" (in #{path})") }
           @stdout << " (when " << step.condition.to_s.downcase << ')' unless step.condition.success?
           @stdout.puts
         end
       end
+    end
+
+    # Masks the secrets of *jobs* from now on and returns the names of those without a value.
+    private def load_secrets(jobs : Array(WorkflowPlan::Job)) : Array(String)
+      names = jobs.flat_map(&.workflow.secrets).uniq!
+      environment = @context.environment
+      values = names.to_h do |name|
+        {name, (environment.has_key?(name) ? environment[name] : ENV[name]?).presence}
+      end
+      @context = @context.copy_with(masker: Masker.new(values.values.compact))
+      names.reject { |name| values[name] }
+    end
+
+    private def mask(text : String) : String
+      @context.masker.mask(text)
     end
 
     # Removes and returns the first job whose needed workflows are done.
@@ -115,7 +137,7 @@ module Packager
     private def start(job : WorkflowPlan::Job, buffered : Bool) : Nil
       log = nil
       if buffered
-        @stdout.puts("workflow #{job.label} started")
+        @stdout.puts(mask("workflow #{job.label} started"))
         @stdout.flush
         log = JobLog.new
       end

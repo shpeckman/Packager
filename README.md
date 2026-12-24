@@ -284,7 +284,7 @@ packager run release --clean
 - `env` can be set on a workflow and on a step; the step wins. Values must be strings, so quote numbers and booleans: `PORT: "8080"`. Names starting with `PACKAGER_` are reserved.
 - A needed workflow uses its own `env`, not the one of the workflow that needs it.
 
-Every step receives `PACKAGER_PROJECT`, `PACKAGER_NAME`, `PACKAGER_VERSION`, and `PACKAGER_WORKFLOW`. Standard input is closed.
+Every step receives `PACKAGER_PROJECT`, `PACKAGER_NAME`, `PACKAGER_VERSION`, `PACKAGER_WORKFLOW`, and `PACKAGER_ENV`. Standard input is closed.
 
 Unknown `needs`, dependency cycles, and invalid steps are manifest errors, so nothing runs and `packager check` reports them. `packager build` and `packager ci` never start workflows.
 
@@ -344,6 +344,45 @@ workflows:
 `packager run NAME --jobs N` runs up to `N` workflows and matrix combinations at the same time, as soon as those they need have succeeded. The default is 1, in the listed order. The output of each one is printed as a whole when it ends.
 
 Parallel jobs share the project directory, so they must not write the same paths.
+
+#### Passing variables between steps
+
+A step sets variables for the later steps of its workflow by appending to the file named by `PACKAGER_ENV`:
+
+```yaml
+workflows:
+  release:
+    steps:
+      - run: [sh, -c, 'echo "COMMIT=$(git rev-parse HEAD)" >> "$PACKAGER_ENV"']
+      - run: [sh, -c, 'echo "Building $COMMIT"']
+```
+
+A value with several lines is written between two delimiter lines:
+
+```sh
+{ echo "NOTES<<END"; git log -5 --oneline; echo "END"; } >> "$PACKAGER_ENV"
+```
+
+- A step's own `env` wins over these variables, and they win over the workflow's `env`.
+- They do not reach other workflows or other matrix combinations.
+- Names starting with `PACKAGER_` are reserved. An invalid line fails the step.
+
+#### Secrets
+
+`secrets` names environment variables that a workflow needs. The manifest never contains their values:
+
+```yaml
+workflows:
+  publish:
+    secrets: [REGISTRY_TOKEN]
+    steps:
+      - run: [sh, -c, './publish.sh --token "$REGISTRY_TOKEN"']
+```
+
+- A missing or empty secret stops the run before the first step.
+- Their values are replaced by `***` in step output, displayed commands, and errors. Longer lines of a multiline secret are masked individually too.
+- Masking prevents accidents. It does not stop a step from printing a secret in another form, such as Base64, or from writing it to a file.
+- Output passes through Packager to be masked, so programs may turn off colors and progress bars.
 
 ### Reproducibility
 
@@ -479,7 +518,7 @@ Pass the tag only in jobs triggered by a tag. On branch pushes `GITHUB_REF_NAME`
 - run: packager run test
 ```
 
-GitHub still provides triggers, runners, and secrets.
+GitHub still provides triggers, runners, and the values of secrets. Pass those that a workflow declares in the step's `env`.
 
 ## Linux installer
 

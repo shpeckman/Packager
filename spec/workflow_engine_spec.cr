@@ -558,4 +558,249 @@ describe "workflow engine" do
       end
     end
   end
+
+  describe "exported variables" do
+    it "passes them to the later steps of the workflow" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          test:
+            env: {MODE: workflow, KEPT: workflow}
+            steps:
+              - run: [sh, -c, 'echo "MODE=exported" >> "$PACKAGER_ENV"; printf "NOTES<<END\none\ntwo\nEND\n" >> "$PACKAGER_ENV"']
+              - run: [sh, -c, 'echo "first: $MODE $KEPT"; echo "$NOTES"']
+              - run: [sh, -c, 'echo "second: $MODE"']
+                env: {MODE: step}
+              - run: [sh, -c, 'echo "third: $MODE"']
+          YAML
+        status, output, errors = run_cli(["run", "test", root])
+        errors.should eq("")
+        status.should eq(0)
+        output.should contain("first: exported workflow\none\ntwo\n")
+        output.should contain("second: step\n")
+        output.should contain("third: exported\n")
+      end
+    end
+
+    it "keeps them inside one workflow and one matrix combination" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          one:
+            matrix: {n: ["1", "2"]}
+            steps:
+              - run: [sh, -c, 'echo "{matrix.n} sees ${VALUE-nothing}"; echo "VALUE={matrix.n}" >> "$PACKAGER_ENV"']
+          two: {needs: [one], steps: [{run: [sh, -c, 'echo "two sees ${VALUE-nothing}"']}]}
+          YAML
+        status, output, _ = run_cli(["run", "two", root])
+        status.should eq(0)
+        output.should contain("1 sees nothing\n")
+        output.should contain("2 sees nothing\n")
+        output.should contain("two sees nothing\n")
+      end
+    end
+
+    it "gives cleanup steps the variables of a failed step" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          test:
+            steps:
+              - run: [sh, -c, 'echo "ID=42" >> "$PACKAGER_ENV"; exit 3']
+              - run: [sh, -c, 'echo "stopping $ID"']
+                when: always
+          YAML
+        status, output, errors = run_cli(["run", "test", root])
+        status.should eq(1)
+        output.should contain("stopping 42\n")
+        errors.should contain("failed with status 3")
+      end
+    end
+
+    it "fails a step that writes invalid exports" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          test:
+            steps:
+              - run: [sh, -c, 'echo "PACKAGER_NAME=other" >> "$PACKAGER_ENV"']
+              - run: [touch, ran]
+          YAML
+        status, _, errors = run_cli(["run", "test", root])
+        status.should eq(1)
+        errors.should contain("PACKAGER_ENV line 1")
+        errors.should contain("PACKAGER_NAME")
+        File.exists?(File.join(root, "ran")).should be_false
+      end
+    end
+
+    it "ignores a removed export file and leaves nothing behind" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          test:
+            steps:
+              - run: [sh, -c, 'echo "$PACKAGER_ENV" > path; rm "$PACKAGER_ENV"']
+              - run: [sh, -c, 'echo "LATE=yes" >> "$PACKAGER_ENV"']
+              - run: [sh, -c, 'echo "late: $LATE"']
+          YAML
+        status, output, errors = run_cli(["run", "test", root])
+        errors.should eq("")
+        status.should eq(0)
+        output.should contain("late: yes\n")
+        path = File.read(File.join(root, "path")).chomp
+        path.starts_with?(root).should be_false
+        Dir.exists?(File.dirname(path)).should be_false
+      end
+    end
+
+    it "parses assignments and multiline values" do
+      parsed = Packager::ExportedEnvironment.parse("A=1\n\nB=x=y\nC<<EOF\none\n\nD=2\nEOF\nE=a<<b\nA=3\nF=\n")
+      parsed.should eq({"A" => "3", "B" => "x=y", "C" => "one\n\nD=2", "E" => "a<<b", "F" => ""})
+    end
+
+    it "rejects malformed exports without showing their values" do
+      {
+        "A=1\nhidden"       => "line 2",
+        "A<<\nhidden"       => "empty delimiter",
+        "A<<END\nhidden\n"  => "missing its closing delimiter",
+        "=hidden"           => "PACKAGER_ENV line 1",
+        "PACKAGER_X=hidden" => "reserved",
+        "TOKEN=hidden"      => "must not replace the secret TOKEN",
+        "A=\xFFhidden"      => "valid UTF-8",
+      }.each do |content, message|
+        error = expect_raises(Packager::Error, message) { Packager::ExportedEnvironment.parse(content, ["TOKEN"]) }
+        error.message.to_s.should_not contain("hidden")
+      end
+    end
+  end
+
+  describe "secrets" do
+    secret = {"GITHUB_ACTIONS" => "false", "DEMO_TOKEN" => "s3cr3t-value"}
+
+    it "masks them in output, commands and failures" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          test:
+            secrets: [DEMO_TOKEN]
+            steps:
+              - run: [sh, -c, 'echo "out $DEMO_TOKEN"; echo "err $DEMO_TOKEN" >&2; test "$DEMO_TOKEN" = s3cr3t-value && touch matched; exit 5']
+          YAML
+        [["--jobs=1"], ["--jobs=2"]].each do |options|
+          status, output, errors = run_cli(["run", "test", root] + options, secret)
+          status.should eq(1)
+          (output + errors).should_not contain("s3cr3t-value")
+          output.should contain("out ***\n")
+          (output + errors).should contain("err ***\n")
+          errors.should contain("failed with status 5")
+          errors.should contain("= *** &&")
+          File.exists?(File.join(root, "matched")).should be_true
+        end
+      end
+    end
+
+    it "masks parallel jobs and GitHub annotations" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          test:
+            matrix: {n: ["1", "2"]}
+            secrets: [DEMO_TOKEN]
+            steps: [{run: [sh, -c, 'echo "{matrix.n} $DEMO_TOKEN"; : s3cr3t-value; exit 1']}]
+          YAML
+        status, output, errors = run_cli(["run", "test", root, "-j2"], secret.merge({"GITHUB_ACTIONS" => "true"}))
+        status.should eq(1)
+        (output + errors).should_not contain("s3cr3t-value")
+        output.should contain("1 ***\n")
+        output.should contain("2 ***\n")
+        output.should contain("::error")
+      end
+    end
+
+    it "masks a value that a step writes in pieces" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          test:
+            secrets: [DEMO_TOKEN]
+            steps: [{run: [sh, -c, 'printf s3cr; sleep 0.2; printf "3t-value\n"; printf s3cr']}]
+          YAML
+        status, output, _ = run_cli(["run", "test", root], secret)
+        status.should eq(0)
+        output.should contain("***\ns3cr")
+        output.should_not contain("s3cr3t-value")
+      end
+    end
+
+    it "stops before the first step when one is missing or empty" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          first: {steps: [{run: [touch, ran]}]}
+          test: {needs: [first], secrets: [DEMO_TOKEN, DEMO_ABSENT], steps: [{run: [touch, ran]}]}
+          YAML
+        status, _, errors = run_cli(["run", "test", root], {"GITHUB_ACTIONS" => "false", "DEMO_TOKEN" => ""})
+        status.should eq(1)
+        errors.should contain("secrets not set in the environment: DEMO_TOKEN, DEMO_ABSENT")
+        File.exists?(File.join(root, "ran")).should be_false
+        run_cli(["run", "test", root, "--dry-run"])[0].should eq(0)
+      end
+    end
+
+    it "masks the dry run" do
+      with_project do |root|
+        create_workflow_project(root, %(test: {secrets: [DEMO_TOKEN], steps: [{run: [echo, s3cr3t-value]}]}))
+        status, output, _ = run_cli(["run", "test", root, "--dry-run"], secret)
+        status.should eq(0)
+        output.should contain("***")
+        output.should_not contain("s3cr3t-value")
+      end
+    end
+
+    it "does not wait for a process that a step leaves behind" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          test: {secrets: [DEMO_TOKEN], steps: [{run: [sh, -c, 'sleep 30 & echo $! > pid; echo "end $DEMO_TOKEN"']}]}
+          YAML
+        status, output = 0, ""
+        begin
+          elapsed = Time.measure { status, output, _ = run_cli(["run", "test", root], secret) }
+          status.should eq(0)
+          output.should contain("end ***\n")
+          elapsed.should be < 10.seconds
+        ensure
+          Process.signal(Signal::KILL, File.read(File.join(root, "pid")).to_i64)
+        end
+      end
+    end
+
+    it "rejects invalid declarations" do
+      {
+        %(test: {secrets: [PACKAGER_X], steps: [{run: ["true"]}]})     => "/workflows/test/secrets/0",
+        %(test: {secrets: ["A=B"], steps: [{run: ["true"]}]})          => "/workflows/test/secrets/0",
+        %(test: {secrets: [A, A], steps: [{run: ["true"]}]})           => "/workflows/test/secrets: Items 0 and 1 are equal",
+        %(test: {secrets: [A], env: {A: x}, steps: [{run: ["true"]}]}) => "must not set its secret A in env",
+        %(test: {secrets: [A], steps: [{run: ["true"], env: {A: x}}]}) => "must not set its secret A in env",
+      }.each do |workflows, message|
+        with_project do |root|
+          create_workflow_project(root, workflows)
+          status, _, errors = run_cli(["check", root])
+          status.should eq(1)
+          errors.should contain(message)
+        end
+      end
+    end
+
+    it "masks overlapping and multiline values" do
+      Packager::Masker.new(["abcd", "cdef", "abc"]).mask("x abcdef y abc z").should eq("x *** y *** z")
+      key = Packager::Masker.new(["-----BEGIN-----\nMIIEow\n}\n-----END-----\n"])
+      key.mask("a -----BEGIN-----\nMIIEow\n}\n-----END----- b").should eq("a *** b")
+      key.mask("line MIIEow and }").should eq("line *** and }")
+      Packager::Masker.new([""]).empty?.should be_true
+    end
+
+    it "masks a value at every split position" do
+      text = "a s3cr3t-value b s3cr3t-valu"
+      (0..text.size).each do |position|
+        output = IO::Memory.new
+        masked = Packager::MaskedIO.new(output, Packager::Masker.new(["s3cr3t-value"]))
+        masked << text[0, position]
+        masked << text[position..]
+        masked.finish
+        output.to_s.should eq("a *** b s3cr3t-valu")
+      end
+    end
+  end
 end
