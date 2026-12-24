@@ -13,7 +13,7 @@ Use Packager to turn a project directory into deterministic `tar.gz` and `zip` a
 2. Edit `packager.json` or `packager.yml` to select files, formats, dependencies, installer settings, and actions.
 3. Optionally run `packager schema --output packager.schema.json` and reference it with `$schema` in the manifest.
 4. Run `packager build [PROJECT]` from any directory.
-5. Run `packager inspect ARTIFACT` and `packager verify ARTIFACT` before publishing.
+5. Run `packager inspect ARTIFACT [--json]` and `packager verify ARTIFACT [--require-checksum]` before publishing.
 6. Install the `.run` artifact with an explicit user-local prefix when system installation is not intended.
 
 ## Manifest selection
@@ -63,7 +63,7 @@ actions:
 
 Pre-actions run after output-directory creation and before source collection, so generated binaries can be packaged. Post-actions run after every artifact and SHA-256 sidecar exists. Commands run directly from the project root without implicit shell interpretation. Use `["sh", "-c", "..."]` only when shell syntax is necessary.
 
-The first failed action stops the build. Pre failure prevents new artifacts; post failure leaves completed artifacts intact. Standard input is closed, while output and error are forwarded.
+The first failed action stops the build. Pre failure prevents new artifacts; post failure leaves completed artifacts intact. Standard input is closed, while output and error are forwarded. Artifacts and sidecars are published only after all selected formats build successfully; publication precedes post-actions.
 
 Action environment:
 
@@ -82,11 +82,11 @@ Actions execute arbitrary programs with the current user's permissions. Review m
 packager build
 packager build --format tar.gz --format run --output dist
 packager build -f tar.gz,zip --config packager.yml
-packager inspect dist/my-app-1.0.0.tar.gz
-packager verify dist/my-app-1.0.0.run
+packager inspect dist/my-app-1.0.0.tar.gz --json
+packager verify dist/my-app-1.0.0.run --require-checksum
 ```
 
-Builds write SHA-256 sidecars. Verification checks archive integrity and the sidecar when present. Builds normalize ordering, ownership, modes, and timestamps; archive-tool environments are sanitized and ZIP timestamps use UTC. Keep archive-tool versions consistent when comparing digests.
+Builds write SHA-256 sidecars. Verification checks archive integrity and the sidecar when present; `--require-checksum` rejects a missing sidecar. Builds normalize ordering, ownership, modes, and timestamps; archive-tool environments are sanitized and ZIP timestamps use UTC. Keep archive-tool versions consistent when comparing digests.
 
 ## Installation
 
@@ -96,7 +96,7 @@ Install a packaged application without global changes:
 ./dist/my-app-1.0.0.run --prefix "$HOME/.local"
 ```
 
-The installer supports `--list`, `--verify`, and `--prefix`. It rejects absolute archive paths, traversal, and existing symbolic links in destination paths. Do not install into trees writable by untrusted users.
+The installer supports `--list`, `--verify`, and `--prefix`. It validates the embedded archive before installation, rejects absolute archive paths, traversal, and existing symbolic links in destination paths, and installs stable modes regardless of the caller's umask. Do not install into trees writable by untrusted users.
 
 Install Packager itself from a published release:
 

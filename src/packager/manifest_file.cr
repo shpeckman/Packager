@@ -1,4 +1,5 @@
 require "json"
+require "random/secure"
 require "yaml"
 
 module Packager
@@ -28,14 +29,22 @@ module Packager
       end
     end
 
-    # Writes *manifest* in the format indicated by *path*.
+    # Atomically writes *manifest* in the format indicated by *path*.
     def self.write(path : String, manifest : Manifest) : Nil
       content = if yaml?(path)
                   YAML.parse(manifest.to_json).to_yaml
                 else
                   manifest.to_pretty_json + '\n'
                 end
-      File.write(path, content)
+      temporary = File.join(File.dirname(path), ".#{File.basename(path)}.tmp-#{Random::Secure.hex(12)}")
+      mode = File.info(path).permissions.value if File.file?(path) && !File.symlink?(path)
+      begin
+        File.write(temporary, content)
+        File.chmod(temporary, mode) if mode
+        File.rename(temporary, path)
+      ensure
+        File.delete(temporary) if File.exists?(temporary)
+      end
     end
 
     private def self.yaml?(path : String) : Bool

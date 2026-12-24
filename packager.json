@@ -1,6 +1,6 @@
 {
   "name": "Packager",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "Packager builds language-neutral Linux project packages from a JSON manifest.",
   "license": "MIT",
   "formats": [
@@ -9,10 +9,7 @@
     "zip"
   ],
   "files": [
-    "bin/**",
-    "lib/**",
-    "share/**",
-    "assets/**",
+    "bin/packager",
     "README.md",
     "LICENSE"
   ],
@@ -22,11 +19,12 @@
     "dist",
     "dist/**"
   ],
+  "entrypoint": "bin/packager",
   "dependencies": {
     "bundle": false,
     "files": []
   },
   "installer": {
-    "prefix": "/~/.local"
+    "prefix": "/usr/local"
   }
 }

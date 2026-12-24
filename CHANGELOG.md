@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.5.0] - 2026-12-24
+
+### Added
+
+- harden builds and add verification options
+
 ## [0.4.1] - 2026-12-21
 
 ### Fixed

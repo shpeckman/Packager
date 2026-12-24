@@ -13,8 +13,8 @@ module Packager
 
     record Result, output : String, status : Process::Status
 
-    def self.run(command : String, args : Array(String), chdir : String? = nil, input : IO? = nil, env : Process::Env = nil) : Result
-      output = IO::Memory.new
+    def self.run(command : String, args : Array(String), chdir : String? = nil, input : IO? = nil, env : Process::Env = nil, stdout : IO? = nil) : Result
+      captured = IO::Memory.new
       error = IO::Memory.new
       status = Process.run(
         command,
@@ -22,10 +22,10 @@ module Packager
         chdir: chdir,
         env: env,
         input: input || Process::Redirect::Close,
-        output: output,
+        output: stdout || captured,
         error: error
       )
-      text = output.to_s
+      text = stdout ? "" : captured.to_s
       errors = error.to_s
       combined = errors.empty? ? text : (text.empty? ? errors : "#{text}\n#{errors}")
       Result.new(combined, status)
@@ -33,8 +33,8 @@ module Packager
       raise Error.new("could not run #{command}: #{ex.message}")
     end
 
-    def self.run!(command : String, args : Array(String), chdir : String? = nil, input : IO? = nil, env : Process::Env = nil) : String
-      result = run(command, args, chdir, input, env)
+    def self.run!(command : String, args : Array(String), chdir : String? = nil, input : IO? = nil, env : Process::Env = nil, stdout : IO? = nil) : String
+      result = run(command, args, chdir, input, env, stdout)
       unless result.status.success?
         detail = result.output.strip
         message = "#{command} failed with status #{result.status.exit_code}"

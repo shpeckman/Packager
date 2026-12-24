@@ -37,17 +37,19 @@ module Packager
 
       stager = Stager.new(@root, @manifest, @output)
       stager.collect
-      workspace = File.join(Dir.tempdir, "packager-#{Random::Secure.hex(12)}")
+      workspace = File.join(@output, ".packager-#{Random::Secure.hex(12)}")
       staging = File.join(workspace, "root")
       Dir.mkdir(workspace, 0o700)
       artifacts = begin
         Dir.mkdir_p(staging)
         stager.stage(staging)
-        @formats.map do |format|
-          artifact = build_format(format, staging, workspace)
-          write_checksum(artifact)
-          artifact
+        pending = @formats.map do |format|
+          artifact, staged_path = build_format(format, staging, workspace)
+          write_checksum(artifact, staged_path)
+          {artifact, staged_path}
         end
+        publish(pending, workspace)
+        pending.map { |entry| entry[0] }
       ensure
         FileUtils.rm_rf(workspace)
       end
@@ -81,28 +83,25 @@ module Packager
       end
     end
 
-    private def build_format(format : String, staging : String, workspace : String) : Artifact
+    private def build_format(format : String, staging : String, workspace : String) : Tuple(Artifact, String)
       basename = "#{@manifest.name}-#{@manifest.version}.#{format}"
       destination = File.join(@output, basename)
-      temporary = File.join(@output, ".#{basename}.tmp-#{Random::Secure.hex(6)}")
-      begin
-        case format
-        when "tar.gz"
-          build_tar(staging, temporary)
-        when "zip"
-          build_zip(staging, temporary)
-        when "run"
-          payload = File.join(workspace, "payload.tar.gz")
-          build_tar(staging, payload)
-          Installer.write(temporary, payload, @manifest)
-        else
-          raise Error.new("unsupported format: #{format}")
-        end
-        File.rename(temporary, destination)
-      ensure
-        File.delete(temporary) if File.exists?(temporary)
+      staged_path = File.join(workspace, "artifacts", basename)
+      Dir.mkdir_p(File.dirname(staged_path))
+      case format
+      when "tar.gz"
+        build_tar(staging, staged_path)
+      when "zip"
+        build_zip(staging, staged_path)
+      when "run"
+        payload = File.join(workspace, "payload.tar.gz")
+        build_tar(staging, payload)
+        Installer.write(staged_path, payload, @manifest)
+      else
+        raise Error.new("unsupported format: #{format}")
       end
-      Artifact.new(format, destination, File.size(destination), Checksum.file(destination))
+      artifact = Artifact.new(format, destination, File.size(staged_path), Checksum.file(staged_path))
+      {artifact, staged_path}
     end
 
     private def build_tar(staging : String, destination : String) : Nil
@@ -145,14 +144,38 @@ module Packager
       end.sort
     end
 
-    private def write_checksum(artifact : Artifact) : Nil
-      sidecar = artifact.path + ".sha256"
-      temporary = sidecar + ".tmp-#{Random::Secure.hex(6)}"
+    private def write_checksum(artifact : Artifact, staged_path : String) : Nil
+      File.write(staged_path + ".sha256", "#{artifact.sha256}  #{File.basename(artifact.path)}\n")
+    end
+
+    private def publish(pending : Array(Tuple(Artifact, String)), workspace : String) : Nil
+      backups = [] of Tuple(String, String)
+      published = [] of String
       begin
-        File.write(temporary, "#{artifact.sha256}  #{File.basename(artifact.path)}\n")
-        File.rename(temporary, sidecar)
-      ensure
-        File.delete(temporary) if File.exists?(temporary)
+        pending.each do |entry|
+          destination = entry[0].path
+          {destination, destination + ".sha256"}.each do |path|
+            next unless File.exists?(path) || File.symlink?(path)
+            backup = File.join(workspace, "backups", File.basename(path))
+            Dir.mkdir_p(File.dirname(backup))
+            File.rename(path, backup)
+            backups << {backup, path}
+          end
+        end
+        pending.each do |entry|
+          artifact = entry[0]
+          staged_path = entry[1]
+          File.rename(staged_path, artifact.path)
+          published << artifact.path
+          File.rename(staged_path + ".sha256", artifact.path + ".sha256")
+          published << artifact.path + ".sha256"
+        end
+      rescue ex : Exception
+        published.reverse_each do |path|
+          File.delete(path) if File.exists?(path) || File.symlink?(path)
+        end
+        backups.reverse_each { |backup, destination| File.rename(backup, destination) }
+        raise ex
       end
     end
   end

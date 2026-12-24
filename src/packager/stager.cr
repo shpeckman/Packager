@@ -24,6 +24,7 @@ module Packager
       if @files.empty? && @directories.empty?
         raise Error.new("no files or directories selected; adjust files or dependency mappings in packager.json")
       end
+      validate_destinations!
       validate_entrypoint!
       @files
     end
@@ -163,6 +164,18 @@ module Packager
     private def display_path(path : String) : String
       normalized = Path[path].normalize.to_s
       normalized.starts_with?(@root + '/') || normalized == @root ? relative_path(normalized) : path
+    end
+
+    private def validate_destinations! : Nil
+      @files.each_key do |destination|
+        components = destination.split('/')
+        (1...components.size).each do |size|
+          ancestor = components[0, size].join('/')
+          if @files.has_key?(ancestor)
+            raise Error.new("file package path #{ancestor.inspect} conflicts with nested path #{destination.inspect}")
+          end
+        end
+      end
     end
 
     private def validate_entrypoint! : Nil
