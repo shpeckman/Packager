@@ -494,6 +494,58 @@ describe Packager do
     end
   end
 
+  it "maps existing documents below share/doc during init" do
+    with_project do |root|
+      create_project(root)
+      File.delete?(File.join(root, "packager.json"))
+      File.write(File.join(root, "README.md"), "readme\n")
+      File.write(File.join(root, "LICENSE"), "license\n")
+      status, _, errors = run_cli(["init", root, "--name", "sample"])
+      errors.should be_empty
+      status.should eq(0)
+      manifest = Packager::Manifest.from_json(File.read(File.join(root, "packager.json")))
+      manifest.files.should eq(["bin/**", "lib/**", "share/**", "assets/**"])
+      manifest.dependencies.bundle.should be_true
+      manifest.dependencies.files.map { |mapping| {mapping.source, mapping.destination} }.should eq([
+        {"README.md", "share/doc/sample/README.md"},
+        {"LICENSE", "share/doc/sample/LICENSE"},
+      ])
+
+      status, _, _ = run_cli(["build", root, "--format", "tar.gz"])
+      status.should eq(0)
+      listing = Packager::Command.run!("tar", ["-tzf", File.join(root, "dist/sample-0.1.0.tar.gz")]).lines
+      listing.should contain("./share/doc/sample/README.md")
+      listing.should contain("./share/doc/sample/LICENSE")
+      listing.should_not contain("./README.md")
+      listing.should_not contain("./LICENSE")
+    end
+  end
+
+  it "maps only documents that exist and are not selected yet during init" do
+    with_project do |root|
+      Dir.mkdir_p(File.join(root, "share/doc/sample"))
+      File.write(File.join(root, "README.md"), "readme\n")
+      File.write(File.join(root, "share/doc/sample/README.md"), "own\n")
+      status, _, _ = run_cli(["init", root, "--name", "sample"])
+      status.should eq(0)
+      manifest = Packager::Manifest.from_json(File.read(File.join(root, "packager.json")))
+      manifest.dependencies.bundle.should be_false
+      manifest.dependencies.files.should be_empty
+      run_cli(["build", root, "--format", "tar.gz"])[0].should eq(0)
+    end
+  end
+
+  it "keeps prompted dependency mappings when it adds documents" do
+    with_project do |root|
+      File.write(File.join(root, "LICENSE"), "license\n")
+      File.write(File.join(root, "README.md"), "readme\n")
+      manifest = Packager::Manifest.new("sample", "1.0.0")
+      manifest.dependencies.files << Packager::Manifest::Mapping.new("README.md", "docs/README.md")
+      Packager::DefaultSelection.map_documents(manifest, root)
+      manifest.dependencies.files.map(&.destination).should eq(["docs/README.md", "share/doc/sample/LICENSE"])
+    end
+  end
+
   it "aborts before creating the prefix when an installer payload is truncated" do
     with_project do |root|
       create_project(root)

@@ -116,6 +116,8 @@ bin/packager init /path/to/project --no-interactive
 
 Interactive prompts cover metadata, artifact formats, entrypoint, dependency mappings, installer prefix, and packaging actions. `--name` and `--version` supply editable defaults. Existing manifests require confirmation before replacement unless `--force` is present. All other commands remain non-interactive and do not require gum.
 
+The new manifest selects `bin/`, `lib/`, `share/`, and `assets/`. If the project has a `README.md` or `LICENSE`, it is mapped to `share/doc/NAME/` through `dependencies.files`, so that installing into a shared prefix does not replace the documents of other programs. Documents that you add later need a mapping of their own.
+
 Artifacts and SHA-256 sidecars are written to `dist/`:
 
 ```text
