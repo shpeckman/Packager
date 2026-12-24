@@ -64,17 +64,40 @@ module Packager
 
     # Returns the URL that a plain `git push` in *root* sends to.
     def self.push_url(root : String) : String
-      branch = run?(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+      # The short form would be ambiguous when a tag has the name of the branch.
+      branch = run?(root, "symbolic-ref", "--quiet", "HEAD").try(&.lchop("refs/heads/"))
+      remotes = run(root, "remote").lines
       remote = branch.try { |name| run?(root, "config", "--get", "branch.#{name}.pushRemote") }
       remote ||= run?(root, "config", "--get", "remote.pushDefault")
       remote ||= branch.try { |name| run?(root, "config", "--get", "branch.#{name}.remote") }
-      remote ||= "origin"
+      remote ||= remotes.size == 1 ? remotes.first : "origin"
       # The settings may also hold a URL instead of the name of a remote.
-      if remote == "origin" || run(root, "remote").lines.includes?(remote)
+      if remote == "origin" || remotes.includes?(remote)
         run(root, "remote", "get-url", "--push", remote).chomp
       else
-        run(root, "ls-remote", "--get-url", remote).chomp
+        rewrite_push(root, remote) || run(root, "ls-remote", "--get-url", remote).chomp
       end
+    end
+
+    # Returns *url* rewritten by the `pushInsteadOf` settings, or `nil` when none matches.
+    #
+    # Like git, takes the longest matching prefix. Among equally long ones the
+    # base that has the first `pushInsteadOf` setting of all wins, even if that
+    # setting does not match.
+    private def self.rewrite_push(root : String, url : String) : String?
+      # Not --get-regexp, which skips names that are invalid in the current locale.
+      settings = run?(root, "config", "-z", "--list") || return
+      prefixes = {} of String => Array(String)
+      settings.split('\0') do |setting|
+        key, separator, prefix = setting.partition('\n')
+        next if separator.empty? || !key.starts_with?("url.") || !key.ends_with?(".pushinsteadof")
+        (prefixes[key.lchop("url.").rchop(".pushinsteadof")] ||= [] of String) << prefix
+      end
+      rules = prefixes.flat_map do |base, values|
+        values.select { |prefix| url.starts_with?(prefix) }.map { |prefix| {base, prefix} }
+      end
+      base, prefix = rules.max_by?(&.last.bytesize) || return
+      base + url.lchop(prefix)
     end
   end
 end

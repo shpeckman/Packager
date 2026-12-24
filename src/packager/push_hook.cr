@@ -6,25 +6,47 @@ module Packager
   module PushHook
     MARKER = "# Installed by `packager hook install`; running it again replaces this file."
 
+    # The whole hook: one command of plain and quoted words, as `Process.quote_posix` writes them.
+    private WORD    = %q((?:[^\s'"\\\\$`;&|<>()#*?\[\]{}~!]|'[^']*'|"'")+)
+    private PATTERN = /\A#!\/bin\/sh\n#{Regex.escape(MARKER)}\nexec #{WORD} hook pre-push(?: #{WORD})* -- #{WORD} #{WORD} "\$@"\n\z/
+
     # Installs the hook for the repository of *project* and returns its path.
     #
     # The hook runs *packager* with *arguments*, followed by *workflow*, the
     # project path and the remote. Raises `Error` instead of replacing a hook
-    # that Packager did not install or writing to hooks shared by all repositories.
+    # that Packager did not install, or that was changed since, or writing to hooks shared by all repositories.
     def self.install(project : String, workflow : String, packager : String, arguments : Array(String)) : String
       root = File.realpath(project)
       directory = Git.locate(root)[1].presence || "."
       reject_shared_hooks!(root)
       path = File.join(Git.path(root, "hooks"), "pre-push")
-      if info = File.info?(path, follow_symlinks: false)
-        unless info.file? && File.read(path).includes?(MARKER)
-          raise Error.new("#{path} already exists; add the workflow to it or remove it first")
+      if File.info?(path, follow_symlinks: false)
+        case origin(path)
+        in .foreign? then raise Error.new("#{path} already exists; add the workflow to it or remove it first")
+        in .changed? then raise Error.new("#{path} was changed after its installation; edit it or remove it first")
+        in .packager?
         end
       end
       command = [packager, "hook", "pre-push"] + arguments + ["--", workflow, directory]
       Dir.mkdir_p(File.dirname(path))
       File.write(path, "#!/bin/sh\n#{MARKER}\nexec #{Process.quote_posix(command)} \"$@\"\n")
       File.chmod(path, 0o755)
+      path
+    end
+
+    # Removes the hook from the repository of *project* and returns its path.
+    #
+    # Raises `Error` when there is no hook, Packager did not install it or it was changed since.
+    def self.uninstall(project : String) : String
+      root = File.realpath(project)
+      reject_shared_hooks!(root)
+      path = File.join(Git.path(root, "hooks"), "pre-push")
+      raise Error.new("#{path} does not exist; there is no hook to uninstall") unless File.info?(path, follow_symlinks: false)
+      case origin(path)
+      in .foreign?  then raise Error.new("#{path} was not installed by Packager; remove it yourself")
+      in .changed?  then raise Error.new("#{path} was changed after its installation; remove it yourself")
+      in .packager? then File.delete(path)
+      end
       path
     end
 
@@ -43,6 +65,20 @@ module Packager
         commits << (Git.commit?(root, id) || raise Error.new("could not read the pushed commit #{id}"))
       end
       commits.uniq!
+    end
+
+    private enum Origin
+      Packager
+      Changed
+      Foreign
+    end
+
+    private def self.origin(path : String) : Origin
+      info = File.info?(path, follow_symlinks: false)
+      return Origin::Foreign unless info && info.file?
+      content = File.read(path)
+      return Origin::Foreign unless content.includes?(MARKER)
+      content.valid_encoding? && content.matches?(PATTERN) ? Origin::Packager : Origin::Changed
     end
 
     private def self.reject_shared_hooks!(root : String) : Nil

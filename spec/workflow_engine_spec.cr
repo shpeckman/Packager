@@ -68,6 +68,26 @@ private def eventually(limit = 5.seconds, & : -> Bool) : Bool
   false
 end
 
+# Returns the process ID that a step wrote to *path*.
+private def step_pid(path : String) : Int64
+  written = eventually(20.seconds) { File.exists?(path) && File.read(path).ends_with?('\n') }
+  fail "no step wrote #{path}" unless written
+  File.read(path).to_i64
+end
+
+# Waits for *process*, and kills it when it does not end in time.
+private def finish(process : Process, limit = 20.seconds) : Process::Status
+  finished = Channel(Process::Status).new(1)
+  spawn { finished.send(process.wait) }
+  select
+  when status = finished.receive
+    status
+  when timeout(limit)
+    process.signal(Signal::KILL)
+    fail "the process did not end within #{limit}"
+  end
+end
+
 describe "workflow engine" do
   describe "step conditions" do
     it "runs failure and always steps after a failure and keeps the first error" do
@@ -286,6 +306,139 @@ describe "workflow engine" do
         error.exit_status.should eq(143)
         alive?(File.read(pid_file).to_i64).should be_false
         File.exists?(File.join(root, "after")).should be_false
+      end
+    end
+  end
+
+  # These run the real program, because signals reach a whole process.
+  describe "signals" do
+    # Not the constant of the program, so that a signal missing there fails.
+    signals = [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT]
+    directory = ""
+    program = ""
+    quiet = {"GITHUB_ACTIONS" => "false", "GIT_CONFIG_GLOBAL" => "/dev/null", "GIT_CONFIG_SYSTEM" => "/dev/null"}
+
+    before_all do
+      # A shell starts background jobs with some signals ignored, and children inherit that.
+      signals.each(&.reset)
+      directory = File.join(Dir.tempdir, "packager-spec-#{Random::Secure.hex(8)}")
+      Dir.mkdir_p(directory)
+      program = File.join(directory, "packager")
+      errors = IO::Memory.new
+      status = Process.run(
+        "crystal", ["build", "src/packager.cr", "-o", program],
+        chdir: File.dirname(__DIR__), output: errors, error: errors
+      )
+      raise "could not build packager: #{errors}" unless status.success?
+    end
+
+    after_all { FileUtils.rm_rf(directory) }
+
+    it "stops the step and exits with 128 plus the signal number" do
+      signals.each do |signal|
+        with_project do |root|
+          create_workflow_project(root, <<-YAML)
+            test:
+              steps:
+                - run: [sh, -c, "echo $$ > pid; exec sleep 60"]
+                - {when: always, run: [touch, after]}
+            YAML
+          errors = IO::Memory.new
+          process = Process.new(program, ["run", "test", root], env: quiet, error: errors)
+          pid = step_pid(File.join(root, "pid"))
+          process.signal(signal)
+          finish(process).exit_code.should eq(128 + signal.value)
+          errors.to_s.should contain("interrupted by SIG#{signal}")
+          alive?(pid).should be_false
+          File.exists?(File.join(root, "after")).should be_false
+        end
+      end
+    end
+
+    it "reports an interruption that also reached the step" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          test:
+            steps:
+              - run: [sh, -c, "echo $$ > pid; exec sleep 60"]
+              - {when: always, run: [touch, after]}
+          YAML
+        # Ctrl-C signals the whole process group; setsid gives the program its own.
+        process = Process.new("setsid", [program, "run", "test", root], env: quiet)
+        pid = step_pid(File.join(root, "pid"))
+        Process.signal(Signal::INT, -process.pid)
+        finish(process).exit_code.should eq(130)
+        alive?(pid).should be_false
+        File.exists?(File.join(root, "after")).should be_false
+      end
+    end
+
+    it "keeps ignoring a signal that its caller ignores" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          test:
+            steps:
+              - run: [sh, -c, "echo $$ > pid; until [ -e continue ]; do sleep 0.05; done"]
+              - run: [touch, after]
+          YAML
+        process = Process.new("sh", ["-c", %(trap "" HUP; exec "$@"), "sh", program, "run", "test", root], env: quiet)
+        step_pid(File.join(root, "pid"))
+        process.signal(Signal::HUP)
+        # Time for a wrongly handled signal to stop the step.
+        sleep 300.milliseconds
+        File.touch(File.join(root, "continue"))
+        finish(process).exit_code.should eq(0)
+        File.exists?(File.join(root, "after")).should be_true
+      end
+    end
+
+    it "removes the clean checkout" do
+      with_project do |root|
+        temporary = File.join(root, "tmp")
+        Dir.mkdir_p(temporary)
+        project, _ = status_project(root, %(test: {steps: [{run: [sh, -c, "echo $$ > '#{root}/pid'; exec sleep 60"]}]}))
+        process = Process.new(program, ["run", "test", project, "--clean"], env: quiet.merge({"TMPDIR" => temporary}))
+        pid = step_pid(File.join(root, "pid"))
+        Dir.children(temporary).should_not be_empty
+        process.signal(Signal::TERM)
+        finish(process).exit_code.should eq(143)
+        alive?(pid).should be_false
+        Dir.children(temporary).should be_empty
+        git(project, "worktree", "list").lines.size.should eq(1)
+      end
+    end
+
+    it "removes the clean checkout when its output is closed" do
+      with_project do |root|
+        temporary = File.join(root, "tmp")
+        Dir.mkdir_p(temporary)
+        project, _ = status_project(root, %(test: {secrets: [SPEC_TOKEN], steps: [{run: [sh, -c, "yes packaged | head -n 500000"]}]}))
+        process = Process.new(
+          program, ["run", "test", project, "--clean"],
+          env: quiet.merge({"TMPDIR" => temporary, "SPEC_TOKEN" => "s3cr3t-value"}),
+          output: Process::Redirect::Pipe
+        )
+        process.output.gets
+        process.output.close
+        finish(process).success?.should be_false
+        Dir.children(temporary).should be_empty
+        git(project, "worktree", "list").lines.size.should eq(1)
+      end
+    end
+
+    it "gives the commit an error status" do
+      with_project do |root|
+        project, commit = status_project(root, %(test: {steps: [{run: [sh, -c, "echo $$ > '#{root}/pid'; exec sleep 60"]}]}))
+        process = Process.new(program, ["run", "test", project, "--clean", "--status"], env: quiet.merge(fake_gh(root)))
+        step_pid(File.join(root, "pid"))
+        process.signal(Signal::TERM)
+        finish(process).exit_code.should eq(143)
+        calls = gh_calls(root)
+        calls.size.should eq(2)
+        calls.each(&.should(contain("statuses/#{commit}")))
+        calls[0].should contain("state=pending")
+        calls[1].should contain("state=error")
+        calls[1].should contain("description=Interrupted")
       end
     end
   end
@@ -1128,6 +1281,81 @@ describe "workflow engine" do
       end
     end
 
+    it "rewrites a push URL as git does" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        config = File.join(root, "gitconfig")
+        File.write(config, <<-CONFIG)
+          [url "https://fetch.example.invalid/"]
+            insteadOf = gh:
+            insteadOf = only:
+          [url "git@github.com:"]
+            pushInsteadOf = gh:
+          [url "git@github.com:Acme/"]
+            pushInsteadOf = gh:acme/
+          [url "git@example.invalid:"]
+            pushInsteadOf = gh:acme/
+          CONFIG
+        with_environment(fake_gh(root).merge({"GIT_CONFIG_GLOBAL" => config})) do
+          {
+            "gh:other/demo.git"             => "git@github.com:other/demo.git",
+            "gh:acme/demo.git"              => "git@github.com:Acme/demo.git",
+            "only:acme/demo.git"            => "https://fetch.example.invalid/acme/demo.git",
+            "https://github.com/a/demo.git" => "https://github.com/a/demo.git",
+          }.each do |url, expected|
+            git(project, "config", "remote.pushDefault", url)
+            Packager::Git.push_url(project).should eq(expected)
+          end
+        end
+      end
+    end
+
+    it "orders equally long rewrites by the first setting of their base" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        config = File.join(root, "gitconfig")
+        File.write(config, <<-CONFIG)
+          [url "https://c.example.invalid/"]
+            insteadOf = foo:
+          [url "https://a.example.invalid/"]
+            pushInsteadOf = foo:
+          [url "https://b.example.invalid/"]
+            pushInsteadOf = gh:
+          [url "https://c.example.invalid/"]
+            pushInsteadOf = gh:
+          [url "https://a.example.invalid/"]
+            pushInsteadOf = gh:
+          CONFIG
+        with_environment(fake_gh(root).merge({"GIT_CONFIG_GLOBAL" => config})) do
+          git(project, "config", "remote.pushDefault", "gh:o/r")
+          Packager::Git.push_url(project).should eq("https://a.example.invalid/o/r")
+        end
+      end
+    end
+
+    it "finds the push remote of a branch that shares its name with a tag" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        with_environment(fake_gh(root)) do
+          branch = git(project, "symbolic-ref", "--short", "HEAD")
+          git(project, "tag", branch)
+          git(project, "config", "branch.#{branch}.pushRemote", "https://github.com/fork/demo.git")
+          Packager::Git.push_url(project).should eq("https://github.com/fork/demo.git")
+        end
+      end
+    end
+
+    it "uses the only remote whatever its name" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        with_environment(fake_gh(root)) do
+          url = Packager::Git.push_url(project)
+          git(project, "remote", "rename", "origin", "up")
+          Packager::Git.push_url(project).should eq(url)
+        end
+      end
+    end
+
     it "requires a commit and a GitHub remote" do
       with_project do |root|
         project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}), "/srv/git/demo.git")
@@ -1185,6 +1413,68 @@ describe "workflow engine" do
       end
     end
 
+    it "uninstalls only its own hook" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        hook = File.join(project, ".git/hooks/pre-push")
+        environment = fake_gh(root)
+        run_cli(["hook", "install", "test", project], environment)[0].should eq(0)
+        File.exists?(hook).should be_true
+
+        status, output, errors = run_cli(["hook", "uninstall", project], environment)
+        errors.should eq("")
+        status.should eq(0)
+        output.should contain("removed ")
+        File.exists?(hook).should be_false
+
+        status, _, errors = run_cli(["hook", "uninstall", project], environment)
+        status.should eq(1)
+        errors.should contain("there is no hook to uninstall")
+
+        File.write(hook, "#!/bin/sh\n")
+        status, _, errors = run_cli(["hook", "uninstall", project], environment)
+        status.should eq(1)
+        errors.should contain("was not installed by Packager")
+        File.read(hook).should eq("#!/bin/sh\n")
+      end
+    end
+
+    it "keeps a hook that was changed after its installation" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        hook = File.join(project, ".git/hooks/pre-push")
+        environment = fake_gh(root)
+        run_cli(["hook", "install", "test", project], environment)[0].should eq(0)
+        original = File.read(hook)
+        {
+          original.sub("\nexec ", "\n./my-own-check || exit 1\nexec "),
+          original.sub("\nexec ", "\nexec env A=$(my-own-check) "),
+          original + "my-own-check\n",
+          "#!/bin/sh\nmy-lint || exit 1\n" + original.lchop("#!/bin/sh\n"),
+        }.each do |content|
+          File.write(hook, content)
+          {["hook", "uninstall", project], ["hook", "install", "test", project]}.each do |arguments|
+            status, _, errors = run_cli(arguments, environment)
+            status.should eq(1)
+            errors.should contain("was changed after its installation")
+            File.read(hook).should eq(content)
+          end
+        end
+      end
+    end
+
+    it "recognizes its own hook with unusual paths and options" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        with_environment(fake_gh(root)) do
+          {"/opt/packager", "/opt/it's\nan \"odd\" $path/pack%ager", "/opt/päckager"}.each do |program|
+            2.times { Packager::PushHook.install(project, "test", program, ["--config", "/a b/c.yml", "--jobs", "2"]) }
+            File.exists?(Packager::PushHook.uninstall(project)).should be_false
+          end
+        end
+      end
+    end
+
     it "refuses hooks shared between repositories" do
       with_project do |root|
         project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
@@ -1196,6 +1486,9 @@ describe "workflow engine" do
         status.should eq(1)
         errors.should contain("core.hooksPath in the global git configuration")
         File.exists?(shared).should be_false
+        status, _, errors = run_cli(["hook", "uninstall", project], environment)
+        status.should eq(1)
+        errors.should contain("core.hooksPath in the global git configuration")
       end
     end
 

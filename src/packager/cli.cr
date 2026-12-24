@@ -14,6 +14,7 @@ module Packager
       packager run NAME [PROJECT] [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N] [--status]
       packager run --list [PROJECT] [--config PATH]
       packager hook install NAME [PROJECT] [--config PATH] [--jobs N] [--status]
+      packager hook uninstall [PROJECT]
       packager schema [--output PATH]
       packager skill
       packager inspect ARTIFACT [--json]
@@ -359,6 +360,8 @@ module Packager
       case action = args.shift?
       when "install"
         install_hook(args)
+      when "uninstall"
+        uninstall_hook(args)
       when "pre-push"
         # Called by the installed hook.
         pre_push(args)
@@ -367,8 +370,9 @@ module Packager
         report_status(args)
       when nil, "--help", "-h"
         @stdout.puts("Usage: packager hook install NAME [PROJECT] [OPTIONS]")
+        @stdout.puts("       packager hook uninstall [PROJECT]")
       else
-        raise Error.new("unknown hook command #{action.inspect}; use packager hook install")
+        raise Error.new("unknown hook command #{action.inspect}; use packager hook install or packager hook uninstall")
       end
     end
 
@@ -390,7 +394,22 @@ module Packager
       settings.open(project, @stdout, @stderr) { |builder| WorkflowPlan.new(builder.manifest.workflows, name) }
       path = PushHook.install(project, name, @packager, settings.common_arguments(project))
       @stdout.puts("installed #{path}")
-      @stdout.puts("every push now runs the workflow #{name} first; delete the file to stop that")
+      @stdout.puts("every push now runs the workflow #{name} first; packager hook uninstall stops that")
+    end
+
+    private def uninstall_hook(args : Array(String)) : Nil
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager hook uninstall [PROJECT]"
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      if help
+        @stdout.puts(parser)
+        return
+      end
+      raise Error.new("hook uninstall accepts at most one project directory") if args.size > 1
+      @stdout.puts("removed #{PushHook.uninstall(args[0]? || ".")}")
     end
 
     private def pre_push(args : Array(String)) : Nil

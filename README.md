@@ -28,14 +28,14 @@ make build
 Install the latest published release to `$HOME/.local/bin` without elevated privileges:
 
 ```sh
-curl -fsSL https://github.com/shpeckman/packager/releases/latest/download/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | sh
 ```
 
-The installer detects Linux `x86_64` or `arm64`, verifies the archive SHA-256 checksum, checks for missing shared libraries, and installs only `packager` under the user-local binary directory. Set `PACKAGER_PREFIX` or `PACKAGER_BINDIR` for another location, `PACKAGER_TAG` for a specific release tag, or `PACKAGER_REPOSITORY` for a fork:
+The installer downloads the release's `.tar.gz` package, verifies its SHA-256 checksum, checks for missing shared libraries, and installs only `packager` under the user-local binary directory. Packages are published for Linux `x86_64` only; on other architectures, install from source. Set `PACKAGER_PREFIX` or `PACKAGER_BINDIR` for another location, `PACKAGER_TAG` for a specific release tag (v0.5.0 or later), or `PACKAGER_REPOSITORY` for a fork:
 
 ```sh
-curl -fsSL https://github.com/shpeckman/packager/releases/latest/download/install.sh | PACKAGER_PREFIX="$HOME/.packager-local" sh
-curl -fsSL https://github.com/shpeckman/packager/releases/latest/download/install.sh | PACKAGER_TAG=v0.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | PACKAGER_PREFIX="$HOME/.packager-local" sh
+curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | PACKAGER_TAG=v0.7.1 sh
 ```
 
 Release binaries are dynamically linked. Required shared libraries include glibc, OpenSSL `libcrypto`, PCRE2, Boehm GC, `libgcc_s`, and zlib. Build releases on the oldest supported Linux baseline to avoid introducing newer glibc requirements.
@@ -72,33 +72,19 @@ Run `make test` for the spec suite and `make clean` to remove build and release 
 
 ## Release
 
-Build and test release artifacts for the current Linux architecture:
+Packager packages itself with its own `packager.json`:
 
 ```sh
-make release
+make test
+make build
+bin/packager build
 ```
 
-`dist/` then contains:
+Do not skip `make build`: a running `bin/packager` from an older version would write its own, older `.run` installer.
 
-```text
-packager-linux-x86_64.tar.gz
-packager-linux-x86_64.tar.gz.sha256
-install.sh
-```
+`dist/` then contains `Packager-VERSION.run`, `Packager-VERSION.tar.gz`, and `Packager-VERSION.zip`, each with a `.sha256` sidecar. Upload all six files to the GitHub release with the tag `vVERSION`.
 
-The archive contains the optimized binary, README, license, installer, and JSON schema. Artifact ownership and timestamps are normalized. On `arm64`, the archive and sidecar use `packager-linux-arm64` instead.
-
-Upload all three assets to the corresponding GitHub release. For an existing release with GitHub CLI:
-
-```sh
-gh release upload TAG \
-  dist/packager-linux-*.tar.gz \
-  dist/packager-linux-*.tar.gz.sha256 \
-  dist/install.sh \
-  --clobber
-```
-
-Keep the stable architecture-based filenames: the curl installer constructs those URLs directly. After publication, the latest-release curl command above needs no version-specific changes.
+Keep these names: the curl installer builds its URLs from the tag. It is served from the `main` branch, so changes to `install.sh` take effect when they are merged and must keep working with the latest published release.
 
 ## Quick start
 
@@ -413,8 +399,8 @@ packager hook install test --jobs 4 --status
 
 - The newest commit of each pushed branch or tag is tested in a clean checkout, not every commit in between. A failed workflow stops the push. Deleted branches and tags are skipped.
 - With `--status`, a background process waits up to about ten minutes for the commits to appear on GitHub and then marks the tested ones as passed. Problems are logged to `packager-status.log` in the Git directory. A stopped push sends no status, because GitHub does not have the commit.
-- The hook stores the path of the `packager` executable and the given options. Run the command again to change them, or delete the hook file to remove it.
-- An existing `pre-push` hook is never replaced unless Packager installed it. Hook directories shared through the global or system Git configuration are refused.
+- The hook stores the path of the `packager` executable and the given options. Run the command again to change them. `packager hook uninstall` removes the hook.
+- Both commands leave a `pre-push` hook alone that Packager did not install or that was changed since. Hook directories shared through the global or system Git configuration are refused.
 - `git push --no-verify` skips the hook, so it does not replace checks that GitHub enforces.
 
 ### Reproducibility
@@ -470,6 +456,7 @@ packager run test --revision v1.0.0
 packager run test --jobs 4
 packager run test --clean --status
 packager hook install test
+packager hook uninstall
 ```
 
 Export the manifest schema:
@@ -564,13 +551,16 @@ The `.run` artifact embeds the complete `tar.gz` payload. It does not need Packa
 ./my-app-1.2.0.run --list
 ./my-app-1.2.0.run
 ./my-app-1.2.0.run --prefix "$HOME/.local"
+./my-app-1.2.0.run --force
 ```
 
 The configured prefix must be absolute. Installation copies package paths below that prefix. For example, `bin/my-app` becomes `/opt/my-app/bin/my-app` with the example configuration. Use suitable privileges for system directories.
 
-Existing files at the same paths are replaced. In a prefix that several programs share, such as `/usr/local` or `~/.local`, a `README.md` or `LICENSE` at the package root would overwrite that of another program. Map such files to `share/doc/NAME/` with `dependencies.files` instead of selecting them in `files`.
+If files already exist at the same paths, the installer lists them and stops without changing anything. `--force` replaces them; installing the same package again or upgrading it needs `--force` too. A directory in the place of a packaged file always stops the installation.
 
-Before modifying files, the installer verifies the embedded archive and scans every destination path. It rejects the prefix or any existing destination component that is a symbolic link. Archive-listing failures abort installation before the prefix is created. Installed file modes are `0644` and `0755`, independent of the caller's umask. Do not install into trees writable by untrusted users; pathname checks cannot eliminate concurrent filesystem replacement races.
+In a prefix that several programs share, such as `/usr/local` or `~/.local`, a `README.md` or `LICENSE` at the package root collides with that of another program. Map such files to `share/doc/NAME/` with `dependencies.files` instead of selecting them in `files`.
+
+Before modifying files, the installer verifies the embedded archive and scans every destination path. It rejects the prefix or any existing destination component that is a symbolic link. Archive-listing failures abort installation before the prefix is created. A directory that the installer needs to write to but cannot also stops it before any change. Installed file modes are `0644` and `0755`, independent of the caller's umask. Existing directories keep their mode and owner. Do not install into trees writable by untrusted users; pathname checks cannot eliminate concurrent filesystem replacement races.
 
 ## Tests
 

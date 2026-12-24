@@ -46,7 +46,7 @@ Important behavior:
 - The output directory is excluded automatically and cannot be the project root.
 - `entrypoint` is optional but must identify a selected executable.
 - Sources must stay inside the canonical project root. Symbolic links, including symlinked ancestors, are rejected.
-- The installer replaces existing files. For a shared prefix such as `/usr/local` or `~/.local`, do not select `README.md` or `LICENSE` in `files`; map them to `share/doc/NAME/` with `dependencies.files` and `bundle: true`.
+- The installer stops when files already exist at its paths; `--force` replaces them, also for upgrades. Check the listed files before using it. For a shared prefix such as `/usr/local` or `~/.local`, do not select `README.md` or `LICENSE` in `files`; map them to `share/doc/NAME/` with `dependencies.files` and `bundle: true`.
 - Dependency mappings are optional and explicit. Do not bundle source libraries already compiled into a binary.
 
 ## Packaging actions
@@ -106,7 +106,7 @@ workflows:
 - A step appends `NAME=value` or `NAME<<END` … `END` lines to the file `$PACKAGER_ENV` to set variables for the later steps of the same workflow.
 - `secrets` lists names of environment variables that must be set. Their values are masked in output. Never write a secret value into the manifest.
 - `--status` sets the GitHub commit status `packager/WORKFLOW` through `gh`. It needs `--clean` or `--revision` and a commit that is already on GitHub. Statuses are visible to others, so use it only when the user asks.
-- `packager hook install NAME` writes a `pre-push` hook that tests the newest commit of each pushed branch or tag in a clean checkout and stops the push on failure. With `--status` it reports passed commits after the push. It changes the user's repository, so install it only when the user asks.
+- `packager hook install NAME` writes a `pre-push` hook that tests the newest commit of each pushed branch or tag in a clean checkout and stops the push on failure. With `--status` it reports passed commits after the push. It changes the user's repository, so install it only when the user asks. `packager hook uninstall` removes it. A hook that was changed after its installation is neither replaced nor removed.
 - `build` and `ci` never start workflows. Packager 0.5.0 and older reject manifests with `workflows`; later versions reject workflow fields they do not know.
 
 Workflow steps have the same trust boundary as actions.
@@ -125,6 +125,7 @@ packager run release
 packager run test --clean
 packager run test --clean --status
 packager hook install test
+packager hook uninstall
 packager run test --jobs 4
 packager inspect dist/my-app-1.0.0.tar.gz --json
 packager verify dist/my-app-1.0.0.run --require-checksum
@@ -144,12 +145,12 @@ Install a packaged application without global changes:
 ./dist/my-app-1.0.0.run --prefix "$HOME/.local"
 ```
 
-The installer supports `--list`, `--verify`, and `--prefix`. It validates the embedded archive before installation, rejects absolute archive paths, traversal, and existing symbolic links in destination paths, and installs stable modes regardless of the caller's umask. Do not install into trees writable by untrusted users.
+The installer supports `--list`, `--verify`, `--prefix`, and `--force`. It validates the embedded archive before installation, rejects absolute archive paths, traversal, and existing symbolic links in destination paths, stops before any change when a directory is not writable, installs stable modes regardless of the caller's umask, and leaves the mode and owner of existing directories unchanged. Do not install into trees writable by untrusted users.
 
 Install Packager itself from a published release:
 
 ```sh
-curl -fsSL https://github.com/shpeckman/Packager/releases/latest/download/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | sh
 ```
 
 Or install from source:
@@ -164,9 +165,11 @@ Both use `$HOME/.local/bin` by default. `PREFIX`, `BINDIR`, and `DESTDIR` can ov
 ## Packager self-release
 
 ```sh
-make release
+make test
+make build
+bin/packager build
 ```
 
-This runs specs, compiles an optimized binary, generates the schema, and creates `dist/packager-linux-ARCH.tar.gz`, its `.sha256` sidecar, and `dist/install.sh`. Verify the sidecar before upload. Publish those assets to the matching GitHub release so the curl URL works.
+This runs the specs, compiles an optimized binary, and creates `Packager-VERSION.run`, `.tar.gz`, and `.zip` in `dist/`, each with a `.sha256` sidecar. Upload all six files to the GitHub release with the tag `vVERSION` and keep their names: the curl installer builds its URLs from the tag. `install.sh` itself is served from the `main` branch.
 
 Release binaries are dynamically linked. Build on the oldest supported Linux baseline and check runtime libraries with `ldd` when targeting other machines.

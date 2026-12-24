@@ -11,7 +11,7 @@ module Packager
                 when "zip"
                   Command.run!("unzip", ["-Z1", path], env: Command::ARCHIVE_ENV).lines
                 when "run"
-                  installer_listing(path).lines
+                  Installer.directories(path) + installer_listing(path).lines
                 else
                   raise Error.new("unsupported artifact: #{path}")
                 end
