@@ -36,9 +36,25 @@ module Packager
       run?(root, "rev-parse", "--verify", "--quiet", "--end-of-options", "#{revision}^{commit}")
     end
 
-    # Returns the path of *root* below the top of its repository; empty at the top.
-    def self.prefix(root : String) : String
-      run(root, "rev-parse", "--show-prefix").chomp.rchop('/')
+    # Returns the type of the object *id*, looking through annotated tags.
+    #
+    # Raises `Error` when the repository does not have the object.
+    def self.object_type(root : String, id : String) : String
+      run(root, "cat-file", "-t", "#{id}^{}").chomp
+    end
+
+    # Returns the top of the repository that contains *path*, and the path below
+    # it, which is empty at the top. The last directories of *path* may be missing.
+    def self.locate(path : String) : {String, String}
+      existing = File.expand_path(path)
+      missing = [] of String
+      until Dir.exists?(existing)
+        missing.unshift(File.basename(existing))
+        existing = File.dirname(existing)
+      end
+      top = run(existing, "rev-parse", "--show-toplevel").chomp
+      prefix = run(existing, "rev-parse", "--show-prefix").chomp.rchop('/')
+      {top, ([prefix] + missing).reject(&.empty?).join('/')}
     end
 
     # Returns the absolute path that git uses for *name* inside its directory.
@@ -52,7 +68,13 @@ module Packager
       remote = branch.try { |name| run?(root, "config", "--get", "branch.#{name}.pushRemote") }
       remote ||= run?(root, "config", "--get", "remote.pushDefault")
       remote ||= branch.try { |name| run?(root, "config", "--get", "branch.#{name}.remote") }
-      run(root, "remote", "get-url", "--push", remote || "origin").chomp
+      remote ||= "origin"
+      # The settings may also hold a URL instead of the name of a remote.
+      if remote == "origin" || run(root, "remote").lines.includes?(remote)
+        run(root, "remote", "get-url", "--push", remote).chomp
+      else
+        run(root, "ls-remote", "--get-url", remote).chomp
+      end
     end
   end
 end

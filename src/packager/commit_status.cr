@@ -21,6 +21,12 @@ module Packager
     PATIENCE      = 10.minutes
     MAXIMUM_DELAY = 15.seconds
 
+    # How long `#track` keeps trying to replace the pending status.
+    FINAL_PATIENCE = 10.seconds
+
+    # The time that one call of `gh` may take.
+    CALL_LIMIT = 30.seconds
+
     def initialize(@repository : Repository, @commit : String, @workflow : String)
     end
 
@@ -40,13 +46,15 @@ module Packager
         "-f", "state=#{state.to_s.downcase}",
         "-f", "context=packager/#{@workflow}",
         "-f", "description=#{description}",
-      ])
+      ], limit: CALL_LIMIT)
       return if result.status.success?
-      message = "could not set the status of #{@commit[0, 12]} on #{@repository}: #{result.output.strip.presence || "gh failed"}"
+      message = failure(result.output.strip.presence || "gh failed")
       # gh exits with 4 when it is not logged in.
       denied = result.status.normal_exit? && result.status.exit_code == 4
       denied ||= result.output.matches?(/\(HTTP 40[134]\)/)
       raise denied ? Packager::Error.new(message) : Unavailable.new(message)
+    rescue ex : Command::TimedOut
+      raise Unavailable.new(failure(ex.message))
     end
 
     # Sets the status as soon as GitHub has the commit.
@@ -55,11 +63,14 @@ module Packager
     def post_when_available(state : State, description : String, patience : Time::Span = PATIENCE, delay : Time::Span = 1.second) : Nil
       waited = Time::Span.zero
       loop do
-        begin
-          return post(state, description)
+        unavailable : Unavailable? = nil
+        waited += Time.measure do
+          post(state, description)
         rescue ex : Unavailable
-          raise ex if waited >= patience
+          unavailable = ex
         end
+        return unless error = unavailable
+        raise error if waited >= patience
         sleep(delay)
         waited += delay
         delay = {delay * 2, MAXIMUM_DELAY}.min
@@ -79,19 +90,28 @@ module Packager
         failure = ex
       end
       unless error = failure
-        post(State::Success, "Passed in #{CommitStatus.duration(elapsed)}")
+        finish(State::Success, "Passed in #{CommitStatus.duration(elapsed)}")
         return
       end
       begin
         case error
-        when Interrupted     then post(State::Error, "Interrupted")
-        when Packager::Error then post(State::Failure, "Failed after #{CommitStatus.duration(elapsed)}")
-        else                      post(State::Error, "Could not run")
+        when Interrupted     then finish(State::Error, "Interrupted")
+        when Packager::Error then finish(State::Failure, "Failed after #{CommitStatus.duration(elapsed)}")
+        else                      finish(State::Error, "Could not run")
         end
       rescue ex : Packager::Error
         stderr.puts("packager: #{ex.message}")
       end
       raise error
+    end
+
+    # A commit must not stay pending because one call failed.
+    private def finish(state : State, description : String) : Nil
+      post_when_available(state, description, FINAL_PATIENCE)
+    end
+
+    private def failure(reason : String?) : String
+      "could not set the status of #{@commit[0, 12]} on #{@repository}: #{reason}"
     end
   end
 end

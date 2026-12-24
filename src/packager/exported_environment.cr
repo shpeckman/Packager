@@ -12,6 +12,9 @@ module Packager
   # END
   # ```
   module ExportedEnvironment
+    # Linux refuses to start programs with a longer `NAME=value`, in bytes.
+    MAXIMUM_ENTRY_SIZE = 128 * 1024 - 1
+
     # Returns the variables in *content*, the last value winning.
     #
     # Raises `Error` for malformed lines, reserved names, and names in
@@ -43,6 +46,9 @@ module Packager
         end
         Workflow.validate_variable!(name, value, label)
         raise Error.new("#{label} must not replace the secret #{name}") if secrets.includes?(name)
+        if name.bytesize + 1 + value.bytesize > MAXIMUM_ENTRY_SIZE
+          raise Error.new("#{label} sets #{name} to more than 128 KiB")
+        end
         variables[name] = value
       end
       variables

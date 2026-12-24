@@ -13,7 +13,7 @@ module Packager
     # that Packager did not install or writing to hooks shared by all repositories.
     def self.install(project : String, workflow : String, packager : String, arguments : Array(String)) : String
       root = File.realpath(project)
-      directory = Git.prefix(root).presence || "."
+      directory = Git.locate(root)[1].presence || "."
       reject_shared_hooks!(root)
       path = File.join(Git.path(root, "hooks"), "pre-push")
       if info = File.info?(path, follow_symlinks: false)
@@ -38,7 +38,9 @@ module Packager
         # LOCAL_REF LOCAL_ID REMOTE_REF REMOTE_ID, where LOCAL_REF may be an expression with spaces.
         id = line.split(' ')[-3]? || raise Error.new("unexpected pre-push input: #{line.inspect}")
         next if id.each_char.all?('0')
-        Git.commit?(root, id).try { |commit| commits << commit }
+        # A tag may name a tree or a file, which no workflow can check out.
+        next unless Git.object_type(root, id) == "commit"
+        commits << (Git.commit?(root, id) || raise Error.new("could not read the pushed commit #{id}"))
       end
       commits.uniq!
     end

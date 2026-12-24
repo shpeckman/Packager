@@ -290,6 +290,47 @@ describe "workflow engine" do
     end
   end
 
+  describe "process trees" do
+    it "stops what a step without a timeout started" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          test:
+            steps:
+              - run: [sh, -c, "sleep 60 & echo $! > pid; wait; true"]
+          YAML
+        cancellation = Packager::Cancellation.new
+        pid_file = File.join(root, "pid")
+        spawn do
+          eventually { File.exists?(pid_file) && File.read(pid_file).ends_with?('\n') }
+          cancellation.cancel(Signal::TERM)
+        end
+        runner = Packager::WorkflowRunner.new(
+          root, Packager::Builder.new(root).manifest, IO::Memory.new, IO::Memory.new,
+          cancellation: cancellation
+        )
+        expect_raises(Packager::Interrupted) { runner.run("test") }
+        alive?(File.read(pid_file).to_i64).should be_false
+      end
+    end
+
+    it "keeps masking the output of a process that outlives its step" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          test:
+            secrets: [TOKEN]
+            steps:
+              - run: [sh, -c, '(sleep 3; echo "late $TOKEN"; echo survived > server) & echo up']
+              - run: [sleep, "2"]
+          YAML
+        status, output, errors = run_cli(["run", "test", root], {"GITHUB_ACTIONS" => "false", "TOKEN" => "s3cr3t"})
+        errors.should eq("")
+        status.should eq(0)
+        output.should contain("late ***\n")
+        File.read(File.join(root, "server")).should eq("survived\n")
+      end
+    end
+  end
+
   describe "clean checkouts" do
     it "runs the committed files and manifest and removes the checkout" do
       with_project do |root|
@@ -383,6 +424,24 @@ describe "workflow engine" do
       end
     end
 
+    it "takes an absolute manifest path from the commit" do
+      with_project do |root|
+        create_workflow_project(root, %(test: {steps: [{run: [echo, committed]}]}))
+        commit_all(root)
+        create_workflow_project(root, %(test: {steps: [{run: [echo, modified]}]}))
+        status, output, errors = run_cli(["run", "test", root, "--clean", "--config", File.join(root, "packager.yml")])
+        errors.should eq("")
+        status.should eq(0)
+        output.should contain("committed\n")
+        with_project do |other|
+          create_workflow_project(other, %(test: {steps: [{run: ["true"]}]}))
+          status, _, errors = run_cli(["run", "test", root, "--clean", "--config", File.join(other, "packager.yml")])
+          status.should eq(1)
+          errors.should contain("is outside the repository")
+        end
+      end
+    end
+
     it "needs a git repository" do
       with_project do |root|
         create_workflow_project(root, %(test: {steps: [{run: [touch, ran]}]}))
@@ -468,7 +527,8 @@ describe "workflow engine" do
         %(test: {matrix: {a: []}, steps: [{run: [touch, ran]}]})                                               => "matrix",
         %(test: {matrix: {a: [3.10]}, steps: [{run: [touch, ran]}]})                                           => "matrix",
         %(test: {matrix: {"a b": [x]}, steps: [{run: [touch, ran]}]})                                          => "matrix",
-        %(test: {matrix: {a: [x, x]}, steps: [{run: [touch, ran]}]})                                           => "duplicate values",
+        %(test: {matrix: {a: [x, x]}, steps: [{run: [touch, ran]}]})                                           => "Items 0 and 1 are equal",
+        %(test: {matrix: {a: ["x\\ny"]}, steps: [{run: [touch, ran]}]})                                        => "must not contain null bytes or line breaks",
         %(test: {matrix: {a: [#{many}], b: [#{many}]}, steps: [{run: [touch, ran]}]})                          => "more than 256 combinations",
         %(test: {matrix: {a: [x, ../..]}, steps: [{run: [touch, ran]}, {directory: "{matrix.a}", run: [ls]}]}) => "directory",
       }.each do |workflows, message|
@@ -513,6 +573,32 @@ describe "workflow engine" do
         _, output, _ = run_cli(["run", "test", root, "-j2"], {"GITHUB_ACTIONS" => "true"})
         markers = output.lines.select(&.starts_with?("::")).map { |line| line.split("::")[1] }
         markers.map(&.split(' ').first).should eq(%w[group endgroup group endgroup])
+      end
+    end
+
+    it "keeps earlier output when a step reopens its output" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          test:
+            matrix: {a: ["1", "2"]}
+            steps:
+              - run: [echo, "first {matrix.a}"]
+              - run: [sh, -c, "echo second; echo third > /dev/stdout; echo data | tee /dev/stderr > /dev/null; echo fourth"]
+          YAML
+        status, output, errors = run_cli(["run", "test", root, "--jobs", "2"])
+        errors.should eq("")
+        status.should eq(0)
+        output.should_not contain('\0')
+        %w[1 2].each { |value| output.should contain("first #{value}\n") }
+        output.scan("second\nthird\ndata\nfourth\n").size.should eq(2)
+      end
+    end
+
+    it "ends a group on its own line" do
+      with_project do |root|
+        create_workflow_project(root, %(test: {steps: [{run: [printf, "no newline"]}]}))
+        _, output, _ = run_cli(["run", "test", root, "-j2"], {"GITHUB_ACTIONS" => "true"})
+        output.should contain("no newline\n::endgroup::\n")
       end
     end
 
@@ -687,6 +773,46 @@ describe "workflow engine" do
       end
     end
 
+    it "fails only the step that exports too much" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          test:
+            steps:
+              - continue-on-error: true
+                run: [sh, -c, 'head -c 2000000 /dev/zero | tr "\\0" x > "$PACKAGER_ENV"']
+              - continue-on-error: true
+                run: [sh, -c, '{ printf BIG=; head -c 200000 /dev/zero | tr "\\0" x; echo; } > "$PACKAGER_ENV"']
+              - run: [sh, -c, 'echo "after ${BIG:-unset}"']
+          YAML
+        status, output, errors = run_cli(["run", "test", root])
+        status.should eq(0)
+        errors.lines.count(&.ends_with?("(continuing)")).should eq(2)
+        output.should contain("after unset\n")
+      end
+    end
+
+    it "removes read-only directories but not what links point to" do
+      with_project do |root|
+        outside = File.join(root, "outside")
+        Dir.mkdir_p(outside)
+        File.write(File.join(outside, "keep"), "")
+        File.chmod(outside, 0o500)
+        directory = Packager::TemporaryDirectory.create("spec")
+        Dir.mkdir_p(File.join(directory, "a/b"))
+        File.write(File.join(directory, "a/b/file"), "")
+        File.symlink(outside, File.join(directory, "a/link"))
+        File.chmod(File.join(directory, "a/b"), 0o500)
+        File.chmod(File.join(directory, "a"), 0o500)
+        warnings = IO::Memory.new
+        Packager::TemporaryDirectory.remove(directory, warnings)
+        warnings.to_s.should eq("")
+        Dir.exists?(directory).should be_false
+        File.exists?(File.join(outside, "keep")).should be_true
+        File.info(outside).permissions.value.should eq(0o500)
+        File.chmod(outside, 0o700)
+      end
+    end
+
     it "parses assignments and multiline values" do
       parsed = Packager::ExportedEnvironment.parse("A=1\n\nB=x=y\nC<<EOF\none\n\nD=2\nEOF\nE=a<<b\nA=3\nF=\n")
       parsed.should eq({"A" => "3", "B" => "x=y", "C" => "one\n\nD=2", "E" => "a<<b", "F" => ""})
@@ -821,6 +947,33 @@ describe "workflow engine" do
       end
     end
 
+    it "masks a secret with special characters in a start failure" do
+      with_project do |root|
+        create_workflow_project(root, <<-'YAML')
+          test:
+            secrets: [TOKEN]
+            matrix: {a: ["1"]}
+            steps:
+              - run: ['./se"cr\et#{x}']
+          YAML
+        status, output, errors = run_cli(["run", "test", root], {"GITHUB_ACTIONS" => "false", "TOKEN" => "se\"cr\\et\#{x}"})
+        status.should eq(1)
+        errors.should contain("could not run")
+        (output + errors).should_not contain("cr")
+      end
+    end
+
+    it "masks repetitive output in linear time" do
+      output = IO::Memory.new
+      masked = Packager::MaskedIO.new(output, Packager::Masker.new(["a" * 2000 + "b"]))
+      elapsed = Time.measure do
+        2000.times { masked << "a" * 500 }
+        masked.finish
+      end
+      output.bytesize.should eq(1_000_000)
+      elapsed.should be < 5.seconds
+    end
+
     it "masks overlapping and multiline values" do
       Packager::Masker.new(["abcd", "cdef", "abc"]).mask("x abcdef y abc z").should eq("x *** y *** z")
       key = Packager::Masker.new(["-----BEGIN-----\nMIIEow\n}\n-----END-----\n"])
@@ -939,6 +1092,42 @@ describe "workflow engine" do
       end
     end
 
+    it "retries the final status after a passing failure" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        environment = fake_gh(root, <<-SH)
+          case "$*" in *state=pending*) exit 0;; esac
+          test -e '#{root}/tried' && exit 0
+          touch '#{root}/tried'
+          echo "gh: Bad Gateway (HTTP 502)" >&2
+          exit 1
+          SH
+        status, _, errors = run_cli(["run", "test", project, "--clean", "--status"], environment)
+        errors.should_not contain("could not set")
+        status.should eq(0)
+        gh_calls(root).count(&.includes?("state=success")).should eq(2)
+      end
+    end
+
+    it "limits how long a command may take" do
+      elapsed = Time.measure do
+        expect_raises(Packager::Command::TimedOut, "did not finish within") do
+          Packager::Command.run("sleep", ["30"], limit: 1.second)
+        end
+      end
+      elapsed.should be < 10.seconds
+    end
+
+    it "accepts only hosts that serve GitHub" do
+      with_project do |root|
+        with_environment(fake_gh(root, %(echo '{"hosts":{}}')).merge({"GH_HOST" => "git.example.invalid"})) do
+          Packager::Repository.resolve("https://github.com/acme/demo.git").to_s.should eq("acme/demo")
+          Packager::Repository.resolve("https://git.example.invalid/acme/demo.git").to_s.should eq("acme/demo")
+          Packager::Repository.resolve("https://gitlab.com/acme/demo.git").should be_nil
+        end
+      end
+    end
+
     it "requires a commit and a GitHub remote" do
       with_project do |root|
         project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}), "/srv/git/demo.git")
@@ -1039,6 +1228,32 @@ describe "workflow engine" do
       end
     end
 
+    it "does not pass a commit it cannot read" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        input = IO::Memory.new("refs/heads/main #{"1" * 40} refs/heads/main #{"0" * 40}\n")
+        expect_raises(Packager::Error, "Not a valid object name") do
+          Packager::PushHook.commits(project, input)
+        end
+      end
+    end
+
+    it "tests a project that is missing from the working tree" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        nested = File.join(project, "nested")
+        Dir.mkdir_p(nested)
+        create_workflow_project(nested, %(test: {steps: [{run: ["false"]}]}))
+        commit = commit_all(project)
+        FileUtils.rm_rf(nested)
+        with_environment(fake_gh(root)) do
+          input = IO::Memory.new("refs/heads/main #{commit} refs/heads/main #{"0" * 40}\n")
+          args = ["hook", "pre-push", "--", "test", nested, "origin", "git@github.com:acme/demo.git"]
+          Packager::CLI.new(args, IO::Memory.new, IO::Memory.new, input, "/bin/false").run.should eq(1)
+        end
+      end
+    end
+
     it "tests the pushed commit instead of the working tree" do
       with_project do |root|
         project, good = status_project(root, %(test: {steps: [{run: ["true"]}]}))
@@ -1079,15 +1294,14 @@ describe "workflow engine" do
         eventually { File.exists?(log) && File.read(log).ends_with?('\n') }.should be_true
         lines = File.read_lines(log)
         lines.size.should eq(1)
-        lines[0].should start_with("hook report -- github.com acme demo test Passed in ")
-        lines[0].should end_with(" #{good}")
+        lines[0].should start_with("hook report -- github.com acme demo test #{good} Passed in ")
       end
     end
 
     it "reports every commit" do
       with_project do |root|
         commits = ["a" * 40, "b" * 40]
-        args = ["hook", "report", "--", "github.com", "acme", "demo", "test", "Passed in 1s"] + commits
+        args = ["hook", "report", "--", "github.com", "acme", "demo", "test"] + commits.flat_map { |commit| [commit, "Passed in 1s"] }
         status, _, errors = run_cli(args, fake_gh(root))
         errors.should eq("")
         status.should eq(0)

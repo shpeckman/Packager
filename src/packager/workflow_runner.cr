@@ -1,6 +1,7 @@
 require "./job_log"
 require "./job_runner"
 require "./masker"
+require "./step_process"
 require "./workflow_plan"
 
 module Packager
@@ -29,6 +30,7 @@ module Packager
       raise Error.new("the number of parallel jobs must be at least 1") if @parallel < 1
       @context = JobRunner::Context.new(@root, @manifest, packager, environment, cancellation)
       @outcomes = Channel(Outcome).new
+      @output_error = nil.as(IO::Error?)
     end
 
     # Runs the workflow *name* after the workflows it needs.
@@ -40,6 +42,8 @@ module Packager
       pending = WorkflowPlan.new(@manifest.workflows, name).jobs
       missing = load_secrets(pending)
       raise Error.new("secrets not set in the environment: #{missing.join(", ")}") unless missing.empty?
+      # A missing command must not stop the run halfway.
+      StepProcess.session_leader if pending.any?(&.steps.any?(&.timeout))
       buffered = @parallel > 1 && pending.size > 1
       # Jobs left per workflow; a workflow is done once it has no entry.
       unfinished = pending.map(&.name).tally
@@ -50,9 +54,11 @@ module Packager
 
       begin
         loop do
+          # Nobody could see what further jobs do.
+          pending.clear if @output_error
           while running < @parallel && (job = take_ready(pending, unfinished))
             if blocker = job.workflow.needs.find { |need| failed.includes?(need) }
-              @stdout.puts(mask("workflow #{job.label} skipped: #{blocker} did not succeed"))
+              announce("workflow #{job.label} skipped: #{blocker} did not succeed")
               failed << job.name
               finish(unfinished, job)
             else
@@ -91,6 +97,9 @@ module Packager
         raise error
       end
       raise Error.new(failure) if failure
+      if output_error = @output_error
+        raise Error.new("could not write the output: #{output_error.os_error.try(&.message) || "unknown error"}")
+      end
     end
 
     # Writes the steps that `#run` would execute, without running them.
@@ -137,16 +146,10 @@ module Packager
     private def start(job : WorkflowPlan::Job, buffered : Bool) : Nil
       log = nil
       if buffered
-        @stdout.puts(mask("workflow #{job.label} started"))
-        @stdout.flush
+        announce("workflow #{job.label} started")
         log = JobLog.new
       end
-      runner =
-        if log
-          JobRunner.new(@context, job, log.writer, log.writer, @github && GitHub.new(log.writer))
-        else
-          JobRunner.new(@context, job, @stdout, @stderr, @github)
-        end
+      runner = JobRunner.new(@context, job, log || @stdout, log || @stderr, !@github.nil?)
       spawn { @outcomes.send(Outcome.new(job, log, result_of(runner))) }
     end
 
@@ -160,15 +163,31 @@ module Packager
     private def show(log : JobLog?) : Nil
       return unless log
       begin
-        log.replay(@stdout)
+        write { log.replay(@stdout) }
       ensure
         log.close
       end
     end
 
+    private def announce(message : String) : Nil
+      write do
+        @stdout << mask(message) << '\n'
+        @stdout.flush
+      end
+    end
+
     private def report(message : String) : Nil
-      @stderr.puts("packager: #{message}")
-      @github.try(&.error(message))
+      write do
+        @stderr.puts("packager: #{message}")
+        @github.try(&.error(message))
+      end
+    end
+
+    # Remembers a failed write instead of raising, so that running jobs can finish.
+    private def write(& : ->) : Nil
+      yield
+    rescue ex : IO::Error
+      @output_error ||= ex
     end
   end
 end

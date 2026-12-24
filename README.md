@@ -311,13 +311,13 @@ workflows:
 - `timeout` is a limit in seconds. The step and the processes it started are stopped, and the step counts as failed. It needs `setsid` from util-linux, and such a step has no controlling terminal, so it cannot ask for a password.
 - A missing `directory` or program is a failed step too.
 - Workflows that need a failed one are skipped. Other workflows still run.
-- The run ends with exit status 1 and the first failure. An interrupted run stops the current step and exits with 128 plus the signal number.
+- The run ends with exit status 1 and the first failure. An interrupted run stops the current step with the processes it started and exits with 128 plus the signal number.
 
 #### Clean checkouts
 
 `--clean` runs the workflow in a temporary checkout of the last commit, so uncommitted, untracked, and ignored files cannot hide a problem. `--revision REV` does the same for another commit. The manifest comes from that commit too.
 
-The checkout is removed afterwards **with everything written to it**, including `dist/`. Write results that must survive to an absolute path outside the project. Submodules are not checked out.
+The checkout is removed afterwards **with everything written to it**, including `dist/`. Write results that must survive to an absolute path outside the project. Submodules are not checked out. `--config` must name a file inside the repository.
 
 #### Matrix
 
@@ -336,7 +336,7 @@ workflows:
 ```
 
 - `{matrix.KEY}` is replaced in `run`, `name`, `directory`, and `env` values. A key that the matrix does not declare is a manifest error. Other braces stay as they are.
-- Values must be strings, so quote numbers: YAML reads `3.10` as `3.1`. A matrix has at most 256 combinations.
+- Values must be strings on one line, so quote numbers: YAML reads `3.10` as `3.1`. A matrix has at most 256 combinations.
 - A failed combination does not stop the others, but workflows that need this one are skipped.
 
 #### Parallel jobs
@@ -366,6 +366,7 @@ A value with several lines is written between two delimiter lines:
 - A step's own `env` wins over these variables, and they win over the workflow's `env`.
 - They do not reach other workflows or other matrix combinations.
 - Names starting with `PACKAGER_` are reserved. An invalid line fails the step.
+- One variable can hold just under 128 KiB, and all variables of a workflow together 1 MiB.
 
 #### Secrets
 
@@ -393,7 +394,7 @@ packager run test --clean --status
 ```
 
 - It needs `--clean` or `--revision`, because a status describes a commit and not a working tree.
-- The repository comes from the push URL of the project's remote. The commit must already be on GitHub.
+- The repository comes from the push URL of the project's remote. It must be on github.com or on a GitHub host that `gh` is signed in to. The commit must already be on GitHub.
 - Statuses are set through the GitHub CLI, so `gh` must be installed and signed in with write access to the repository.
 - The status contains the result and the duration, never output or error messages.
 - If the status cannot be set, the run fails.
@@ -406,8 +407,8 @@ packager run test --clean --status
 packager hook install test --jobs 4 --status
 ```
 
-- Each pushed commit is tested in a clean checkout. A failed workflow stops the push. Deleted branches and tags are skipped.
-- With `--status`, a background process waits up to about ten minutes for the commits to appear on GitHub and then marks them as passed. Problems are logged to `packager-status.log` in the Git directory. A stopped push sends no status, because GitHub does not have the commit.
+- The newest commit of each pushed branch or tag is tested in a clean checkout, not every commit in between. A failed workflow stops the push. Deleted branches and tags are skipped.
+- With `--status`, a background process waits up to about ten minutes for the commits to appear on GitHub and then marks the tested ones as passed. Problems are logged to `packager-status.log` in the Git directory. A stopped push sends no status, because GitHub does not have the commit.
 - The hook stores the path of the `packager` executable and the given options. Run the command again to change them, or delete the hook file to remove it.
 - An existing `pre-push` hook is never replaced unless Packager installed it. Hook directories shared through the global or system Git configuration are refused.
 - `git push --no-verify` skips the hook, so it does not replace checks that GitHub enforces.

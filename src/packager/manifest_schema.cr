@@ -64,6 +64,7 @@ module Packager
       matrix = workflow["properties"]["matrix"].as_h
       matrix["propertyNames"] = JSON.parse({pattern: "^[A-Za-z_][A-Za-z0-9_-]*$"}.to_json)
       matrix["additionalProperties"].as_h["minItems"] = JSON::Any.new(1_i64)
+      matrix["additionalProperties"].as_h["uniqueItems"] = JSON::Any.new(true)
       steps = workflow["properties"]["steps"].as_h
       steps["minItems"] = JSON::Any.new(1_i64)
       step = steps["items"].as_h

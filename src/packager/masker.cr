@@ -34,43 +34,46 @@ module Packager
     #
     # Writes the masked *data* and returns how many bytes were consumed. The
     # rest may be the start of a secret and must be passed again with more data.
-    def scan(data : Bytes, output : IO, final : Bool) : Int32
-      literal = position = 0
+    #
+    # The first *open* bytes belong to a secret whose mask was written by an
+    # earlier call; the second returned number is the value for the next call.
+    def scan(data : Bytes, output : IO, final : Bool, open : Int32 = 0) : {Int32, Int32}
+      # Everything before *stop* has been written, as text or as a mask.
+      stop = open
+      position = 0
       while position < data.size
-        unless @starts[data[position]]
-          position += 1
-          next
-        end
-        stop = covered(data, position, final)
-        break unless stop
-        if stop == position
-          position += 1
-        else
-          output.write(data[literal...position])
-          output << MASK
-          literal = position = stop
-        end
-      end
-      output.write(data[literal...position])
-      position
-    end
-
-    # Returns the end of the overlapping secrets that begin at *start*, *start*
-    # itself if there are none, or `nil` if more data is needed to tell.
-    private def covered(data : Bytes, start : Int32, final : Bool) : Int32?
-      stop = position = start
-      while position == start || position < stop
-        rest = data[position..]
-        @patterns.each do |pattern|
-          if pattern.size <= rest.size
-            stop = {stop, position + pattern.size}.max if rest[0, pattern.size] == pattern
-          elsif !final && pattern[0, rest.size] == rest
-            return
+        if @starts[data[position]]
+          size = match(data[position..], final)
+          break unless size
+          if size > 0
+            if position >= stop
+              output.write(data[stop...position])
+              output << MASK
+            end
+            stop = {stop, position + size}.max
           end
         end
         position += 1
       end
-      stop
+      if position > stop
+        output.write(data[stop...position])
+        stop = position
+      end
+      {position, stop - position}
+    end
+
+    # Returns the size of the longest secret at the start of *data*, or `nil`
+    # if more data is needed to tell.
+    private def match(data : Bytes, final : Bool) : Int32?
+      size = 0
+      @patterns.each do |pattern|
+        if pattern.size <= data.size
+          size = pattern.size if pattern.size > size && data[0, pattern.size] == pattern
+        elsif !final && pattern[0, data.size] == data
+          return
+        end
+      end
+      size
     end
   end
 
@@ -78,6 +81,8 @@ module Packager
   class MaskedIO < IO
     def initialize(@output : IO, @masker : Masker)
       @pending = IO::Memory.new
+      @masked = IO::Memory.new
+      @open = 0
     end
 
     def read(slice : Bytes) : NoReturn
@@ -100,10 +105,13 @@ module Packager
 
     private def drain(final : Bool) : Nil
       data = @pending.to_slice
-      consumed = @masker.scan(data, @output, final)
+      consumed, @open = @masker.scan(data, @masked, final, @open)
       rest = data[consumed..].dup
       @pending.clear
       @pending.write(rest)
+      # A single write keeps the text together when several streams share the output.
+      @output.write(@masked.to_slice) unless @masked.empty?
+      @masked.clear
       @output.flush
     end
   end

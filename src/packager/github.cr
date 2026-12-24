@@ -1,4 +1,5 @@
 require "random/secure"
+require "./job_output"
 
 module Packager
   # Reports errors and results to a GitHub Actions job.
@@ -15,23 +16,21 @@ module Packager
 
     # Writes *message* as an error annotation.
     def error(message : String) : Nil
-      @log.puts("::error title=packager::#{escape(message)}")
+      put_line("::error title=packager::#{escape(message)}")
     end
 
     # Writes *message* as a warning annotation.
     def warning(message : String) : Nil
-      @log.puts("::warning title=packager::#{escape(message)}")
+      put_line("::warning title=packager::#{escape(message)}")
     end
 
     # Yields between the markers of a collapsible log group called *title*.
     def group(title : String, & : ->) : Nil
-      @log.puts("::group::#{escape(title)}")
-      @log.flush
+      put_line("::group::#{escape(title)}")
       begin
         yield
       ensure
-        @log.puts("::endgroup::")
-        @log.flush
+        put_line("::endgroup::")
       end
     end
 
@@ -41,6 +40,17 @@ module Packager
     def publish(report : Report) : Nil
       append("GITHUB_OUTPUT") { |io| write_outputs(io, report) }
       append("GITHUB_STEP_SUMMARY") { |io| write_summary(io, report) }
+    end
+
+    # GitHub recognizes commands only at the start of a line.
+    private def put_line(line : String) : Nil
+      log = @log
+      if log.is_a?(JobOutput::Stream)
+        log.put_line(line)
+      else
+        log.puts(line)
+        log.flush
+      end
     end
 
     private def append(variable : String, & : IO ->) : Nil

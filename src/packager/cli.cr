@@ -29,6 +29,9 @@ module Packager
       -v, --version  Show packager version
     TEXT
 
+    # The size in bytes above which the log of the push hook starts over.
+    private REPORT_LOG_LIMIT = 65536
+
     # Options shared by the commands that build artifacts.
     private class BuildSettings
       getter? json = false
@@ -83,10 +86,28 @@ module Packager
         options.on("-h", "--help", "Show this help") { @help = true }
       end
 
-      # Returns the arguments that `#register_common` parses back to the same options.
-      def common_arguments : Array(String)
+      # Returns the manifest path relative to *project*, so that it names the
+      # same file in every checkout.
+      #
+      # Raises `Error` when the manifest is outside the repository.
+      def committed_config(project : String) : String?
+        return unless config = @config
+        top, prefix = Git.locate(project)
+        root = prefix.empty? ? top : File.join(top, prefix)
+        path = File.expand_path(config, root)
+        # The repository path has no symbolic links, so the manifest path must not have any either.
+        path = File.join(File.realpath(File.dirname(path)), File.basename(path)) if Dir.exists?(File.dirname(path))
+        unless path.starts_with?("#{top.rchop('/')}/")
+          raise Error.new("--config #{config} is outside the repository, so no commit contains it")
+        end
+        Path[path].relative_to(root).to_s
+      end
+
+      # Returns the arguments that `#register_common` parses back to the same
+      # options for any checkout of *project*.
+      def common_arguments(project : String) : Array(String)
         arguments = [] of String
-        @config.try { |path| arguments << "--config" << path }
+        committed_config(project).try { |path| arguments << "--config" << path }
         arguments << "--jobs" << @jobs.to_s if @jobs > 1
         arguments << "--status" if @status
         arguments
@@ -96,8 +117,9 @@ module Packager
       # the commit in the checkout, or `nil` when the project is used as it is.
       def open(project : String, stdout : IO, stderr : IO, & : Builder, Hash(String, String?), String? ->) : Nil
         if revision = @revision
+          config = committed_config(project)
           CleanCheckout.open(project, revision) do |checkout|
-            yield Builder.new(checkout.project, @config, stdout: stdout, stderr: stderr), Git.environment, checkout.commit
+            yield Builder.new(checkout.project, config, stdout: stdout, stderr: stderr), Git.environment, checkout.commit
           end
         else
           yield Builder.new(project, @config, stdout: stdout, stderr: stderr), {} of String => String?, nil
@@ -297,7 +319,7 @@ module Packager
         if settings.status?
           raise Error.new("--status cannot be combined with --list or --dry-run") if settings.list? || settings.dry_run?
           raise Error.new("--status requires --clean or --revision, so that the status describes a commit") unless settings.revision
-          repository = Repository.parse(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub")
+          repository = Repository.resolve(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub")
         end
         Cancellation.trap do |cancellation|
           settings.open(project, @stdout, @stderr) do |builder, environment, commit|
@@ -365,7 +387,7 @@ module Packager
       project = args[0]? || "."
       # Reports an unknown workflow now instead of at the next push.
       settings.open(project, @stdout, @stderr) { |builder| WorkflowPlan.new(builder.manifest.workflows, name) }
-      path = PushHook.install(project, name, @packager, settings.common_arguments)
+      path = PushHook.install(project, name, @packager, settings.common_arguments(project))
       @stdout.puts("installed #{path}")
       @stdout.puts("every push now runs the workflow #{name} first; delete the file to stop that")
     end
@@ -375,13 +397,14 @@ module Packager
       OptionParser.parse(args) { |options| settings.register_common(options) }
       raise Error.new("hook pre-push is run by git; use packager hook install") unless args.size == 4
       name, project, _, url = args
-      commits = PushHook.commits(project, @stdin)
-      return if commits.empty?
-      elapsed = Time.measure do
-        Cancellation.trap do |cancellation|
-          commits.each do |commit|
-            @stderr.puts("packager: running #{name} for #{commit[0, 12]}")
-            settings.revision = commit
+      # The project itself may be missing from the working tree.
+      top, _ = Git.locate(project)
+      results = [] of {String, String}
+      Cancellation.trap do |cancellation|
+        PushHook.commits(top, @stdin).each do |commit|
+          @stderr.puts("packager: running #{name} for #{commit[0, 12]}")
+          settings.revision = commit
+          elapsed = Time.measure do
             # Standard output belongs to git push.
             settings.open(project, @stderr, @stderr) do |builder, environment|
               WorkflowRunner.new(
@@ -390,23 +413,28 @@ module Packager
               ).run(name)
             end
           end
+          results << {commit, "Passed in #{CommitStatus.duration(elapsed)}"}
         end
       end
-      return unless settings.status?
-      if repository = Repository.parse(url)
-        start_report(project, repository, name, "Passed in #{CommitStatus.duration(elapsed)}", commits)
+      return if results.empty? || !settings.status?
+      if repository = Repository.resolve(url)
+        start_report(top, repository, name, results)
       else
         @stderr.puts("packager: no commit status, the remote is not on GitHub")
       end
     end
 
     # GitHub accepts a status only after the push, which waits for the hook to end.
-    private def start_report(project : String, repository : Repository, name : String, description : String, commits : Array(String)) : Nil
-      log = Git.path(File.realpath(project), "packager-status.log")
-      command = [@packager, "hook", "report", "--", repository.host, repository.owner, repository.name, name, description] + commits
+    private def start_report(top : String, repository : Repository, name : String, results : Array({String, String})) : Nil
+      log = Git.path(top, "packager-status.log")
+      command = [@packager, "hook", "report", "--", repository.host, repository.owner, repository.name, name]
+      results.each { |commit, description| command << commit << description }
       # A session of its own keeps the report alive when the terminal closes.
       Process.find_executable("setsid").try { |setsid| command.unshift(setsid) }
-      File.open(log, "w") do |file|
+      # An earlier report may still be writing, so only a large log starts over.
+      large = (File.info?(log).try(&.size) || 0) > REPORT_LOG_LIMIT
+      File.write(log, "") if large
+      File.open(log, "a") do |file|
         Process.new(
           command.first, command[1..], env: Git.environment, chdir: "/",
           input: Process::Redirect::Close, output: file, error: file
@@ -417,18 +445,18 @@ module Packager
 
     private def report_status(args : Array(String)) : Nil
       args.shift if args.first? == "--"
-      raise Error.new("hook report is run by the push hook; use packager run --status") if args.size < 6
-      host, owner, repository, name, description = args
+      raise Error.new("hook report is run by the push hook; use packager run --status") if args.size < 6 || args.size.odd?
+      host, owner, repository, name = args
       patience = CommitStatus::PATIENCE
-      failures = args[5..].compact_map do |commit|
+      failures = args[4..].each_slice(2).compact_map do |(commit, description)|
         CommitStatus.new(Repository.new(host, owner, repository), commit, name)
           .post_when_available(CommitStatus::State::Success, description, patience)
         nil
       rescue ex : Error
         # The push itself failed, so the other commits will not arrive either.
         patience = Time::Span.zero if ex.is_a?(CommitStatus::Unavailable)
-        ex.message
-      end
+        "#{Time.utc.to_rfc3339} #{ex.message}"
+      end.to_a
       raise Error.new(failures.join('\n')) unless failures.empty?
     end
 

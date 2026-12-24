@@ -43,8 +43,8 @@ module Packager
         end
         raise Error.new("#{label} matrix key #{key.inspect} must have at least one value") if values.empty?
         raise Error.new("#{label} matrix key #{key.inspect} has duplicate values") if values.uniq.size != values.size
-        if values.any?(&.includes?('\0'))
-          raise Error.new("#{label} matrix key #{key.inspect} must not contain null bytes")
+        if values.any?(&.matches?(/[\0\r\n]/))
+          raise Error.new("#{label} matrix key #{key.inspect} must not contain null bytes or line breaks")
         end
         # Checked per key, so the product cannot overflow.
         if values.size > LIMIT || (size *= values.size) > LIMIT
