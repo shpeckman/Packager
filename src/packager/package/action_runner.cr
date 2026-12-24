@@ -1,7 +1,7 @@
-require "./cancellation"
-require "./job_output"
-require "./masker"
-require "./step_process"
+require "../system/cancellation"
+require "../workflow/job_output"
+require "../workflow/masker"
+require "../workflow/step_process"
 
 module Packager
   # Executes manifest action commands without shell interpretation.

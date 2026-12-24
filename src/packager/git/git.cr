@@ -1,5 +1,5 @@
-require "./command"
-require "./error"
+require "../system/command"
+require "../error"
 
 module Packager
   # Runs git for a project, independent of the git command that started Packager.

@@ -1,12 +1,12 @@
 require "digest/sha256"
 require "random/secure"
-require "./cancellation"
-require "./checksum"
-require "./command"
-require "./error"
-require "./git"
+require "../system/cancellation"
+require "../package/checksum"
+require "../system/command"
+require "../error"
+require "../git/git"
 require "./matrix"
-require "./temporary_directory"
+require "../system/temporary_directory"
 require "./workflow"
 
 module Packager

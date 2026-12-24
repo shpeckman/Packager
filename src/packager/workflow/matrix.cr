@@ -1,4 +1,4 @@
-require "./error"
+require "../error"
 
 module Packager
   # Expands the matrix of a workflow into the variants to run.

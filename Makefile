@@ -11,7 +11,7 @@ VERSION := $(shell awk '/^version:/ { print $$2; exit }' shard.yml)
 export CRYSTAL_CACHE_DIR := $(CURDIR)/.crystal-cache/$(VERSION)
 
 BINARY := bin/packager
-SOURCES := $(wildcard src/*.cr src/packager/*.cr)
+SOURCES := $(shell find src -name '*.cr')
 DISTDIR := dist
 
 .DELETE_ON_ERROR:

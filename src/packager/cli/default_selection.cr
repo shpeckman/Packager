@@ -1,4 +1,4 @@
-require "./manifest"
+require "../manifest/manifest"
 
 module Packager
   # The files that `packager init` selects for a new project.

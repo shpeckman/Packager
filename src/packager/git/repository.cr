@@ -1,5 +1,5 @@
 require "json"
-require "./command"
+require "../system/command"
 
 module Packager
   # A repository on GitHub or a GitHub Enterprise host.

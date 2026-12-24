@@ -1,6 +1,6 @@
-require "./error"
+require "../error"
 require "./git"
-require "./temporary_directory"
+require "../system/temporary_directory"
 
 module Packager
   # A temporary checkout of one commit, without the uncommitted, untracked and

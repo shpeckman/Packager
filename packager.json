@@ -1,6 +1,6 @@
 {
   "name": "Packager",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Packager builds language-neutral Linux project packages from a JSON manifest.",
   "license": "MIT",
   "formats": [

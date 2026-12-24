@@ -1,7 +1,7 @@
 require "digest/sha256"
 require "json"
-require "./command"
-require "./error"
+require "../system/command"
+require "../error"
 
 module Packager
   # The systemd user timers that run workflows on a schedule.

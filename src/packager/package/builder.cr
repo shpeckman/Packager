@@ -1,5 +1,5 @@
-require "./cancellation"
-require "./temporary_directory"
+require "../system/cancellation"
+require "../system/temporary_directory"
 require "file_utils"
 require "random/secure"
 

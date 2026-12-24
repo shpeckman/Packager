@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.8.0] - 2026-12-24
+
+### Breaking
+
+- stop the installer before it replaces existing files
+
+### Added
+
+- map documents to share/doc in init
+- run workflows on a schedule with systemd timers
+- build separate packages per platform
+- cache directories between clean workflow runs
+
 ## [0.7.1] - 2026-12-24
 
 ### Fixed
