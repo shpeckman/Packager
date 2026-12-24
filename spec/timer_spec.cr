@@ -3,10 +3,14 @@ require "./spec_helper"
 private SYSTEMCTL = <<-'SH'
   #!/bin/sh
   root=${0%/*/*}
+  [ "$LC_ALL" = C ] || { echo "translated output" >&2; exit 1; }
   printf '%s\n' "$*" >> "$root/systemctl.log"
   if [ "$2" = show ]; then
-    cat "$root/show"
-  elif [ -f "$root/fail" ] && [ "$2" = "$(cat "$root/fail")" ]; then
+    for name in $(echo "${3#--property=}" | tr , ' '); do
+      grep "^$name=" "$root/show.${4##*.}"
+    done
+    exit 0
+  elif [ -f "$root/fail" ] && grep -qx -e "$2" "$root/fail"; then
     echo refused >&2
     exit 1
   fi
@@ -14,6 +18,7 @@ private SYSTEMCTL = <<-'SH'
 
 private SYSTEMD_ANALYZE = <<-'SH'
   #!/bin/sh
+  [ "$LC_ALL" = C ] || { echo "translated output" >&2; exit 1; }
   case "$3" in
     nonsense) echo "Failed to parse calendar specification" >&2; exit 1 ;;
     2020-01-01) echo "    Next elapse: never" ;;
@@ -32,11 +37,11 @@ private class TimerProject
     create_workflow_project(@path, %(test: {steps: [{run: ["true"]}]}\nother: {steps: [{run: ["true"]}]}))
     bin = File.join(@root, "fake-bin")
     Dir.mkdir_p(bin)
-    {"systemctl" => SYSTEMCTL, "systemd-analyze" => SYSTEMD_ANALYZE}.each do |program, script|
+    {"systemctl" => SYSTEMCTL, "systemd-analyze" => SYSTEMD_ANALYZE, "gh" => "#!/bin/sh"}.each do |program, script|
       File.write(File.join(bin, program), script + "\n")
       File.chmod(File.join(bin, program), 0o755)
     end
-    File.write(File.join(@root, "show"), "")
+    show("", "")
     @environment = {
       "PATH"              => "#{bin}:#{ENV["PATH"]}",
       "XDG_CONFIG_HOME"   => File.join(@root, "config"),
@@ -50,11 +55,14 @@ private class TimerProject
     cli(arguments.to_a)
   end
 
-  def cli(arguments : Array(String)) : {Int32, String, String}
+  # Runs the CLI with *directory* added to the end of `PATH`.
+  def cli(arguments : Array(String), directory : String? = nil) : {Int32, String, String}
     output = IO::Memory.new
     errors = IO::Memory.new
     status = 0
-    with_environment(@environment) do
+    environment = @environment
+    environment = environment.merge({"PATH" => "#{environment["PATH"]}:#{directory}"}) if directory
+    with_environment(environment) do
       status = Packager::CLI.new(arguments.dup, output, errors, IO::Memory.new, "/opt/packager").run
     end
     {status, output.to_s, errors.to_s}
@@ -64,6 +72,24 @@ private class TimerProject
     status, _, errors = cli("timer", "install", "test", path, *arguments)
     errors.should eq("")
     status.should eq(0)
+  end
+
+  # Sets the properties that systemd reports for every timer and service.
+  def show(timer : String, service : String) : Nil
+    File.write(File.join(root, "show.timer"), timer)
+    File.write(File.join(root, "show.service"), service)
+  end
+
+  # Makes the given systemctl commands fail.
+  def refuse(*commands : String) : Nil
+    File.write(File.join(root, "fail"), commands.join('\n') + '\n')
+  end
+
+  def commit : Nil
+    identity = ["-c", "user.name=Spec", "-c", "user.email=spec@example.invalid"]
+    [["init", "--quiet"], ["add", "--all"], identity + ["commit", "--quiet", "--message", "snapshot"], ["remote", "add", "origin", "git@github.com:acme/demo.git"]].each do |arguments|
+      Process.run("git", arguments, chdir: path, env: {"GIT_CONFIG_GLOBAL" => "/dev/null", "GIT_CONFIG_SYSTEM" => "/dev/null"}).success?.should be_true
+    end
   end
 
   # Returns the paths of the installed unit files with the suffix *type*.
@@ -105,8 +131,13 @@ describe "timers" do
     with_timers(%(a "b" \\ $HOME %h)) do |project|
       project.install("--schedule", "daily")
       service = File.read(project.units(".service").first)
-      service.should contain(%q(/a \"b\" \\ $HOME %%h") + "\n")
+      service.should contain(%(\nExecStart=":/opt/packager" "run" "test" "#{File.dirname(project.path)}) + %q(/a \"b\" \\ $HOME %%h") + "\n")
       project.cli("timer", "list")[1].should contain("test in #{project.path}\n")
+    end
+    with_timers("line\nbreak") do |project|
+      project.install("--schedule", "%h")
+      File.read(project.units(".service").first).should contain(%q(/line\x0abreak") + "\n")
+      File.read(project.units(".timer").first).should contain("\nOnCalendar=%%h\n")
     end
   end
 
@@ -120,11 +151,11 @@ describe "timers" do
 
   it "keeps the revision for later checkouts" do
     with_timers do |project|
-      [["init", "--quiet"], ["add", "--all"], ["-c", "user.name=Spec", "-c", "user.email=spec@example.invalid", "commit", "--quiet", "--message", "snapshot"]].each do |arguments|
-        Process.run("git", arguments, chdir: project.path, env: {"GIT_CONFIG_GLOBAL" => "/dev/null", "GIT_CONFIG_SYSTEM" => "/dev/null"}).success?.should be_true
-      end
+      project.commit
       project.install("--schedule", "daily", "--clean", "--config", "packager.yml")
       File.read(project.units(".service").first).should contain(%("run" "--revision" "HEAD" "--config" "packager.yml" "test"))
+      project.install("--schedule", "daily", "--clean", "--status")
+      File.read(project.units(".service").first).lines.find!(&.starts_with?("ExecStart=")).should contain(%("--status"))
     end
   end
 
@@ -147,6 +178,7 @@ describe "timers" do
         ["missing", project.path, "--schedule", "daily"]           => "missing",
         ["test", project.path, "--schedule", "daily", "--status"]  => "--status requires --clean or --revision",
         ["--schedule", "daily"]                                    => "timer install requires a workflow name",
+        ["test", "--schedule", "daily", "--schedule", "weekly"]    => "accepts --schedule only once",
       }.each do |arguments, message|
         status, _, errors = project.cli(["timer", "install"] + arguments)
         status.should eq(1)
@@ -159,7 +191,7 @@ describe "timers" do
 
   it "removes the unit files when systemd refuses the timer" do
     with_timers do |project|
-      File.write(File.join(project.root, "fail"), "start")
+      project.refuse("start")
       status, _, errors = project.cli("timer", "install", "test", project.path, "--schedule", "daily")
       status.should eq(1)
       errors.should contain("refused")
@@ -172,10 +204,48 @@ describe "timers" do
     with_timers do |project|
       project.install("--schedule", "daily")
       before = project.units.map { |path| File.read(path) }
-      File.write(File.join(project.root, "fail"), "enable")
+      unit = File.basename(project.units(".timer").first)
+      project.refuse("enable")
       project.cli("timer", "install", "test", project.path, "--schedule", "weekly")[0].should eq(1)
       project.units.map { |path| File.read(path) }.should eq(before)
-      project.calls.last.should contain("restart")
+      calls = project.calls
+      calls.last.should eq("--user restart #{unit}")
+      calls.none?(&.includes?("disable")).should be_true
+    end
+  end
+
+  it "leaves a disabled timer disabled when systemd refuses its replacement" do
+    with_timers do |project|
+      project.install("--schedule", "daily")
+      unit = File.basename(project.units(".timer").first)
+      project.refuse("is-enabled", "is-active", "start")
+      project.calls
+      project.cli("timer", "install", "test", project.path, "--schedule", "weekly")[0].should eq(1)
+      calls = project.calls
+      calls.last(2).should eq(["--user disable --now #{unit}", "--user daemon-reload"])
+      File.read(project.units(".timer").first).should contain("OnCalendar=daily")
+    end
+  end
+
+  it "enables nothing when a timer without its .timer file cannot be repaired" do
+    with_timers do |project|
+      project.install("--schedule", "daily")
+      unit = File.basename(project.units(".timer").first)
+      File.delete(project.units(".timer").first)
+      project.refuse("start")
+      project.calls
+      project.cli("timer", "install", "test", project.path, "--schedule", "daily")[0].should eq(1)
+      project.calls.last(2).should eq(["--user disable --now #{unit}", "--user daemon-reload"])
+      project.units.map { |path| File.extname(path) }.should eq([".service"])
+    end
+  end
+
+  it "refuses a PATH that a unit file cannot hold" do
+    with_timers do |project|
+      status, _, errors = project.cli(["timer", "install", "test", project.path, "--schedule", "daily"], String.new(Bytes[0x2f, 0xff]))
+      status.should eq(1)
+      errors.should contain("PATH is not valid UTF-8")
+      project.units.should be_empty
     end
   end
 
@@ -219,8 +289,64 @@ describe "timers" do
       status.should eq(0)
       output.lines.size.should eq(2)
       project.units.map { |path| File.basename(path).split('-')[1] }.should eq(["other", "other"])
-      project.calls.map { |call| call.split[1] }.should eq(["disable", "clean", "daemon-reload"])
+      project.calls.map { |call| call.split[1] }.should eq(["disable", "clean", "daemon-reload", "reset-failed"])
       project.cli("timer", "uninstall", "test", project.path)[2].should contain("there is no timer for the workflow test")
+    end
+  end
+
+  it "uninstalls the timer of a missing project that is named through a symbolic link" do
+    with_timers do |project|
+      File.symlink(File.dirname(project.path), File.join(project.root, "parent"))
+      File.symlink("demo", File.join(project.root, "direct"))
+      ["parent/demo", "direct"].each do |name|
+        Dir.mkdir_p(project.path)
+        create_workflow_project(project.path, %(test: {steps: [{run: ["true"]}]}))
+        project.install("--schedule", "daily")
+        FileUtils.rm_rf(project.path)
+        status, _, errors = project.cli("timer", "uninstall", "test", File.join(project.root, name))
+        errors.should eq("")
+        status.should eq(0)
+        project.units.should be_empty
+      end
+    end
+  end
+
+  it "finishes an uninstallation whose reload fails" do
+    with_timers do |project|
+      project.install("--schedule", "daily")
+      project.refuse("daemon-reload")
+      status, output, errors = project.cli("timer", "uninstall", "test", project.path)
+      status.should eq(0)
+      output.lines.size.should eq(2)
+      errors.should contain("run systemctl --user daemon-reload")
+      project.units.should be_empty
+    end
+  end
+
+  it "disables a timer whose .timer file was removed" do
+    with_timers do |project|
+      project.install("--schedule", "daily")
+      unit = File.basename(project.units(".timer").first)
+      File.delete(project.units(".timer").first)
+      # systemd does not know the unit any more.
+      project.refuse("stop", "disable")
+      project.calls
+      project.cli("timer", "uninstall", "test", project.path)[0].should eq(0)
+      project.calls.first(2).should eq(["--user stop #{unit}", "--user disable #{unit}"])
+      project.units.should be_empty
+    end
+  end
+
+  it "points out changed timers and missing projects" do
+    with_timers do |project|
+      project.install("--schedule", "daily")
+      project.cli("timer", "list")[1].should_not contain("note")
+      path = project.units(".timer").first
+      File.write(path, File.read(path).sub("OnCalendar=daily", "OnCalendar=hourly"))
+      FileUtils.rm_rf(project.path)
+      output = project.cli("timer", "list")[1]
+      output.should contain("  note      a unit file was changed or removed after the installation")
+      output.should contain("  note      the project directory no longer exists")
     end
   end
 
@@ -229,12 +355,14 @@ describe "timers" do
       project.cli("timer", "list")[1].should eq("no timers are installed\n")
       project.install("--schedule", "daily")
       {
-        "NextElapseUSecRealtime=Fri 2027-01-01 00:00:00 UTC\nActiveState=inactive\nResult=success\nExecMainExitTimestamp=\n" => {"Fri 2027-01-01 00:00:00 UTC", "unknown"},
-        "NextElapseUSecRealtime=\nActiveState=activating\nResult=success\nExecMainExitTimestamp=\n"                          => {"none", "running"},
-        "NextElapseUSecRealtime=\nActiveState=inactive\nResult=success\nExecMainExitTimestamp=Thu 2026-12-24 00:00:00 UTC\n" => {"none", "passed"},
-        "NextElapseUSecRealtime=\nActiveState=failed\nResult=exit-code\nExecMainExitTimestamp=Thu 2026-12-24 00:00:00 UTC\n" => {"none", "failed"},
-      }.each do |properties, (next_run, last_run)|
-        File.write(File.join(project.root, "show"), properties)
+        {"Fri 2027-01-01 00:00:00 UTC", "inactive", "success", "0", ""} => {"Fri 2027-01-01 00:00:00 UTC", "unknown"},
+        {"", "activating", "success", "0", ""}                          => {"known after the current run", "running"},
+        {"", "inactive", "success", "0", "Thu 2026-12-24 00:00:00 UTC"} => {"none", "passed"},
+        {"", "failed", "exit-code", "1", "Thu 2026-12-24 00:00:00 UTC"} => {"none", "failed"},
+        {"", "failed", "resources", "0", ""}                            => {"none", "failed"},
+        {"", "inactive", "success", "1", "Thu 2026-12-24 00:00:00 UTC"} => {"none", "failed"},
+      }.each do |(planned, state, result, code, exited), (next_run, last_run)|
+        project.show("NextElapseUSecRealtime=#{planned}\n", "ActiveState=#{state}\nResult=#{result}\nExecMainStatus=#{code}\nExecMainExitTimestamp=#{exited}\n")
         project.cli("timer", "list")[1].should eq(<<-TEXT)
           test in #{project.path}
             schedule  daily

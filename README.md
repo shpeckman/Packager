@@ -417,8 +417,9 @@ packager timer uninstall test path/to/project
 - `--schedule` takes a systemd calendar expression. `systemd-analyze calendar 'Mon..Fri 09:00'` shows when one runs next. Runs may start up to a minute late.
 - `--config`, `--clean`, `--revision`, `--jobs`, and `--status` work as in `packager run`. Without `--clean` or `--revision` the workflow runs in the project directory as it is at that time.
 - Each workflow of a project has at most one timer. Installing it again replaces the schedule and the options.
-- A run that was missed while the computer was off is caught up once. A run is skipped while the previous one is still going.
-- Steps get the `PATH` of the shell that installed the timer, but no other variables of that shell. Install the timer again after moving the project or `packager`, or after changing `PATH`.
+- A run that was missed while the computer was off is caught up once. A run that is due while the previous one is still going starts when that one ends.
+- Steps get the `PATH` of the shell that installed the timer, but no other variables of that shell. Install the timer again after moving `packager` or changing `PATH`.
+- The timer belongs to the path of the project. Before or after moving a project, run `packager timer uninstall` with the old path, then install the timer for the new one. The new unit has another name, so secrets have to be added again. `packager timer list` points out timers whose project is missing.
 - Pass secrets with `systemctl --user edit UNIT.service`, where `UNIT.timer` is the unit that `packager timer list` shows. Add a `[Service]` section with `EnvironmentFile=/path/to/file`, and make that file readable only by you. `timer uninstall` keeps this addition.
 - `journalctl --user -u UNIT.service` shows the output.
 - User timers run only while you are logged in, unless you enable lingering with `loginctl enable-linger`.
