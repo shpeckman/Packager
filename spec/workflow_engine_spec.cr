@@ -1128,6 +1128,35 @@ describe "workflow engine" do
       end
     end
 
+    it "rewrites a push URL as git does" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        config = File.join(root, "gitconfig")
+        File.write(config, <<-CONFIG)
+          [url "https://fetch.example.invalid/"]
+            insteadOf = gh:
+            insteadOf = only:
+          [url "git@github.com:"]
+            pushInsteadOf = gh:
+          [url "git@github.com:Acme/"]
+            pushInsteadOf = gh:acme/
+          [url "git@example.invalid:"]
+            pushInsteadOf = gh:acme/
+          CONFIG
+        with_environment(fake_gh(root).merge({"GIT_CONFIG_GLOBAL" => config})) do
+          {
+            "gh:other/demo.git"             => "git@github.com:other/demo.git",
+            "gh:acme/demo.git"              => "git@github.com:Acme/demo.git",
+            "only:acme/demo.git"            => "https://fetch.example.invalid/acme/demo.git",
+            "https://github.com/a/demo.git" => "https://github.com/a/demo.git",
+          }.each do |url, expected|
+            git(project, "config", "remote.pushDefault", url)
+            Packager::Git.push_url(project).should eq(expected)
+          end
+        end
+      end
+    end
+
     it "requires a commit and a GitHub remote" do
       with_project do |root|
         project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}), "/srv/git/demo.git")

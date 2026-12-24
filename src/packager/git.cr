@@ -73,8 +73,22 @@ module Packager
       if remote == "origin" || run(root, "remote").lines.includes?(remote)
         run(root, "remote", "get-url", "--push", remote).chomp
       else
-        run(root, "ls-remote", "--get-url", remote).chomp
+        rewrite_push(root, remote) || run(root, "ls-remote", "--get-url", remote).chomp
       end
+    end
+
+    # Returns *url* rewritten by the `pushInsteadOf` settings, or `nil` when none matches.
+    #
+    # Like git, takes the longest matching prefix and the first of equally long ones.
+    private def self.rewrite_push(root : String, url : String) : String?
+      settings = run?(root, "config", "-z", "--get-regexp", "^url\\..*\\.pushinsteadof$") || return
+      rules = settings.split('\0').compact_map do |setting|
+        key, separator, prefix = setting.partition('\n')
+        next if separator.empty? || !url.starts_with?(prefix)
+        {prefix, key.lchop("url.").rchop(".pushinsteadof")}
+      end
+      rule = rules.max_by?(&.first.bytesize) || return
+      rule.last + url.lchop(rule.first)
     end
   end
 end
