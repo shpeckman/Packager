@@ -227,9 +227,10 @@ module Packager
                  else
                    Manifest.new(package_name, version).tap do |defaults|
                      defaults.formats = Builder::FORMATS.dup
-                     defaults.files = InteractiveInit::DEFAULT_FILES.dup
+                     defaults.files = DefaultSelection::FILES.dup
                    end
                  end
+      DefaultSelection.map_documents(manifest, root)
       manifest.validate!
       ManifestFile.write(config, manifest)
       @stdout.puts("created #{config}")

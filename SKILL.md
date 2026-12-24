@@ -9,7 +9,7 @@ Use Packager to turn a project directory into deterministic `tar.gz` and `zip` a
 
 ## Workflow
 
-1. Run `packager init [PROJECT]` to create a manifest. Interactive gum prompts are the default in a real terminal; use `--no-interactive` for defaults or automation.
+1. Run `packager init [PROJECT]` to create a manifest. Interactive gum prompts are the default in a real terminal; use `--no-interactive` for defaults or automation. An existing `README.md` and `LICENSE` are mapped to `share/doc/NAME/` unless the package already has them there; add mappings for documents created later, and remove the mapping of a document that a packaging action creates there.
 2. Edit `packager.json` or `packager.yml` to select files, formats, dependencies, installer settings, and actions.
 3. Optionally run `packager schema --output packager.schema.json` and reference it with `$schema` in the manifest.
 4. Run `packager check [PROJECT]` to validate the manifest, then `packager build [PROJECT]`, from any directory.

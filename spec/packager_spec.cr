@@ -360,6 +360,7 @@ describe Packager do
     manifest = Packager::InteractiveInit.new(prompt).manifest("default", "0.1.0")
     manifest.name.should eq("demo")
     manifest.version.should eq("2.0.0")
+    manifest.files.should eq(["bin/**", "lib/**", "share/**", "assets/**"])
     manifest.description.should eq("Demo package")
     manifest.license.should eq("MIT")
     manifest.formats.should eq(["tar.gz", "run"])
@@ -491,6 +492,117 @@ describe Packager do
       manifest = Packager::Manifest.from_json(File.read(File.join(root, "packager.json")))
       manifest.name.should eq("sample")
       manifest.formats.should eq(["tar.gz", "zip", "run"])
+    end
+  end
+
+  it "maps existing documents below share/doc during init" do
+    with_project do |root|
+      create_project(root)
+      File.delete?(File.join(root, "packager.json"))
+      File.write(File.join(root, "README.md"), "readme\n")
+      File.write(File.join(root, "LICENSE"), "license\n")
+      status, _, errors = run_cli(["init", root, "--name", "sample"])
+      errors.should be_empty
+      status.should eq(0)
+      manifest = Packager::Manifest.from_json(File.read(File.join(root, "packager.json")))
+      manifest.files.should eq(["bin/**", "lib/**", "share/**", "assets/**"])
+      manifest.dependencies.bundle.should be_true
+      manifest.dependencies.files.map { |mapping| {mapping.source, mapping.destination} }.should eq([
+        {"README.md", "share/doc/sample/README.md"},
+        {"LICENSE", "share/doc/sample/LICENSE"},
+      ])
+
+      status, _, _ = run_cli(["build", root, "--format", "tar.gz"])
+      status.should eq(0)
+      listing = Packager::Command.run!("tar", ["-tzf", File.join(root, "dist/sample-0.1.0.tar.gz")]).lines
+      listing.should contain("./share/doc/sample/README.md")
+      listing.should contain("./share/doc/sample/LICENSE")
+      listing.should_not contain("./README.md")
+      listing.should_not contain("./LICENSE")
+    end
+  end
+
+  it "maps only documents that exist and are not selected yet during init" do
+    with_project do |root|
+      Dir.mkdir_p(File.join(root, "share/doc/sample"))
+      File.write(File.join(root, "README.md"), "readme\n")
+      File.write(File.join(root, "share/doc/sample/README.md"), "own\n")
+      status, _, _ = run_cli(["init", root, "--name", "sample"])
+      status.should eq(0)
+      manifest = Packager::Manifest.from_json(File.read(File.join(root, "packager.json")))
+      manifest.dependencies.bundle.should be_false
+      manifest.dependencies.files.should be_empty
+      run_cli(["build", root, "--format", "tar.gz"])[0].should eq(0)
+    end
+  end
+
+  it "keeps prompted dependency mappings when it adds documents" do
+    with_project do |root|
+      File.write(File.join(root, "LICENSE"), "license\n")
+      File.write(File.join(root, "README.md"), "readme\n")
+      manifest = Packager::Manifest.new("sample", "1.0.0")
+      manifest.dependencies.files << Packager::Manifest::Mapping.new("README.md", "docs/README.md")
+      Packager::DefaultSelection.map_documents(manifest, root)
+      manifest.dependencies.files.map(&.destination).should eq(["docs/README.md", "share/doc/sample/LICENSE"])
+    end
+  end
+
+  # Each case: files of the project, a prompted mapping, and the documents expected in the package.
+  {
+    "a mapped directory supplies one" => {
+      ["docs/README.md"], {"docs", "share/doc/sample"},
+      ["./share/doc/sample/LICENSE", "./share/doc/sample/README.md"],
+    },
+    "a mapping of a parent directory supplies one" => {
+      ["docs/sample/LICENSE"], {"docs", "share/doc"},
+      ["./share/doc/sample/LICENSE", "./share/doc/sample/README.md"],
+    },
+    "a mapping puts a file in place of the directory" => {
+      ["notes.txt"], {"notes.txt", "share/doc/sample"},
+      ["./LICENSE", "./README.md", "./share/doc/sample"],
+    },
+    "a mapping lies below one" => {
+      ["notes.txt"], {"notes.txt", "share/doc/sample/README.md/notes.txt"},
+      ["./README.md", "./share/doc/sample/LICENSE", "./share/doc/sample/README.md/notes.txt"],
+    },
+    "the project has a file in place of the directory" => {
+      ["share/doc/sample"], nil,
+      ["./LICENSE", "./README.md", "./share/doc/sample"],
+    },
+  }.each do |description, (files, mapping, expected)|
+    it "keeps the package buildable with documents when #{description}" do
+      with_project do |root|
+        (files + ["README.md", "LICENSE"]).each do |file|
+          path = File.join(root, file)
+          Dir.mkdir_p(File.dirname(path))
+          File.write(path, "#{file}\n")
+        end
+        manifest = Packager::Manifest.new("sample", "1.0.0")
+        manifest.formats = ["tar.gz"]
+        manifest.files = Packager::DefaultSelection::FILES.dup
+        if mapping
+          manifest.dependencies.bundle = true
+          manifest.dependencies.files << Packager::Manifest::Mapping.new(*mapping)
+        end
+        Packager::DefaultSelection.map_documents(manifest, root)
+        File.write(File.join(root, "packager.json"), manifest.to_pretty_json)
+        status, _, errors = run_cli(["build", root])
+        errors.should be_empty
+        status.should eq(0)
+        listing = Packager::Command.run!("tar", ["-tzf", File.join(root, "dist/sample-1.0.0.tar.gz")]).lines
+        listing.reject(&.ends_with?('/')).select(/README|LICENSE|notes|sample$/).sort.should eq(expected)
+      end
+    end
+  end
+
+  it "maps a directory of licenses during init" do
+    with_project do |root|
+      Dir.mkdir_p(File.join(root, "LICENSE"))
+      File.write(File.join(root, "LICENSE/MIT.txt"), "license\n")
+      run_cli(["init", root, "--name", "sample"])[0].should eq(0)
+      run_cli(["build", root, "--format", "tar.gz"])[0].should eq(0)
+      listing = Packager::Command.run!("tar", ["-tzf", File.join(root, "dist/sample-0.1.0.tar.gz")]).lines
+      listing.should contain("./share/doc/sample/LICENSE/MIT.txt")
     end
   end
 

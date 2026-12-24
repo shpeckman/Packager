@@ -1,8 +1,6 @@
 module Packager
   # Builds a manifest from interactive prompt answers.
   class InteractiveInit
-    DEFAULT_FILES = ["bin/**", "lib/**", "share/**", "assets/**", "README.md", "LICENSE"]
-
     def initialize(@prompt : Prompter)
     end
 
@@ -12,6 +10,7 @@ module Packager
       version = @prompt.ask("Version", value: default_version)
       manifest = Manifest.new(name, version)
       manifest.description = @prompt.ask("Description")
+      manifest.files = DefaultSelection::FILES.dup
       manifest.license = @prompt.ask("License", value: manifest.license)
       manifest.formats = @prompt.choose(
         "Artifact formats (space to select)",
@@ -21,7 +20,6 @@ module Packager
       raise Error.new("select at least one artifact format") if manifest.formats.empty?
       entrypoint = @prompt.ask("Entrypoint (optional)", placeholder: "bin/#{name}")
       manifest.entrypoint = entrypoint.empty? ? nil : entrypoint
-      manifest.files = DEFAULT_FILES.dup
 
       if @prompt.confirm("Bundle dependencies?", default: false)
         manifest.dependencies.bundle = true
