@@ -58,12 +58,12 @@ def create_action_project(root : String, pre : String? = nil, post : String? = n
   File.write(path, manifest.to_pretty_json + '\n')
 end
 
-# Runs the CLI outside of any GitHub Actions job unless *environment* says otherwise.
-def run_cli(args : Array(String), environment = {"GITHUB_ACTIONS" => "false"}) : {Int32, String, String}
+# Runs the CLI outside of any CI job unless *environment* says otherwise.
+def run_cli(args : Array(String), environment = {} of String => String) : {Int32, String, String}
   output = IO::Memory.new
   errors = IO::Memory.new
   status = 0
-  with_environment(environment) { status = Packager::CLI.new(args, output, errors).run }
+  with_environment({"GITHUB_ACTIONS" => "false", "GITLAB_CI" => "false"}.merge(environment)) { status = Packager::CLI.new(args, output, errors).run }
   {status, output.to_s, errors.to_s}
 end
 

@@ -8,12 +8,12 @@ rescue File::Error
   false
 end
 
-# Creates an executable `gh` in *root* that logs its arguments and then runs *body*; returns the environment that selects it.
-private def fake_gh(root : String, body = "exit 0") : Hash(String, String)
+# Creates an executable *command* in *root* that logs its arguments and then runs *body*; returns the environment that selects it.
+private def fake_command(root : String, command : String, body : String) : Hash(String, String)
   directory = File.join(root, "fake-bin")
   Dir.mkdir_p(directory)
-  script = File.join(directory, "gh")
-  File.write(script, "#!/bin/sh\necho \"$*\" >> '#{root}/gh.log'\n#{body}\n")
+  script = File.join(directory, command)
+  File.write(script, "#!/bin/sh\necho \"$*\" >> '#{root}/#{command}.log'\n#{body}\n")
   File.chmod(script, 0o755)
   {
     "PATH"              => "#{directory}:#{ENV["PATH"]}",
@@ -21,6 +21,14 @@ private def fake_gh(root : String, body = "exit 0") : Hash(String, String)
     "GIT_CONFIG_SYSTEM" => "/dev/null",
     "GITHUB_ACTIONS"    => "false",
   }
+end
+
+private def fake_gh(root : String, body = "exit 0") : Hash(String, String)
+  fake_command(root, "gh", body)
+end
+
+private def fake_glab(root : String, body = "exit 0") : Hash(String, String)
+  fake_command(root, "glab", body)
 end
 
 # Creates a committed project with *workflows* in `project` below *root*; returns its path and commit.
@@ -33,9 +41,17 @@ private def status_project(root : String, workflows : String, remote = "git@gith
   {project, commit}
 end
 
-private def gh_calls(root : String) : Array(String)
-  log = File.join(root, "gh.log")
+private def calls(root : String, command : String) : Array(String)
+  log = File.join(root, "#{command}.log")
   File.exists?(log) ? File.read_lines(log) : [] of String
+end
+
+private def gh_calls(root : String) : Array(String)
+  calls(root, "gh")
+end
+
+private def glab_calls(root : String) : Array(String)
+  calls(root, "glab")
 end
 
 private def eventually(limit = 5.seconds, & : -> Bool) : Bool
@@ -1137,7 +1153,9 @@ describe "workflow engine" do
         "/srv/git/demo.git"                          => nil,
         "../demo"                                    => nil,
         "file:///srv/demo.git"                       => nil,
-        "https://gitlab.com/group/subgroup/demo"     => nil,
+        "https://gitlab.com/group/subgroup/demo"     => "gitlab.com group/subgroup/demo",
+        "ssh://git@altssh.gitlab.com:443/a/demo.git" => "gitlab.com a/demo",
+        "https://gitlab.com/group/../demo"           => nil,
       }.each do |url, expected|
         repository = Packager::Repository.parse(url)
         repository.try { |found| "#{found.host} #{found}" }.should eq(expected)
@@ -1240,6 +1258,64 @@ describe "workflow engine" do
       end
     end
 
+    it "reports a workflow to GitLab" do
+      with_project do |root|
+        project, commit = status_project(root, %(test: {steps: [{run: ["false"]}]}), "git@gitlab.com:acme/tools/demo.git")
+        status, _, _ = run_cli(["run", "test", project, "--clean", "--status"], fake_glab(root))
+        status.should eq(1)
+        calls = glab_calls(root)
+        calls.size.should eq(2)
+        calls.each { |call| call.should contain("--hostname gitlab.com ") }
+        calls.each { |call| call.should contain("projects/acme%2Ftools%2Fdemo/statuses/#{commit} ") }
+        calls.each { |call| call.should contain("name=packager/test") }
+        calls[0].should contain("state=pending")
+        calls[1].should contain("state=failed")
+        calls[1].should match(/description=Failed after \S+$/)
+      end
+    end
+
+    it "waits until GitLab has the commit" do
+      with_project do |root|
+        body = %(test "$(wc -l < '#{root}/glab.log')" -ge 3 && exit 0\necho "glab: 404 Commit Not Found (HTTP 404)" >&2\nexit 1)
+        repository = Packager::Repository.new("gitlab.com", "acme", "demo")
+        with_environment(fake_glab(root, body)) do
+          Packager::CommitStatus.new(repository, "a" * 40, "test")
+            .post_when_available(Packager::CommitStatus::State::Success, "Passed", 1.second, 1.millisecond)
+        end
+        glab_calls(root).size.should eq(3)
+      end
+    end
+
+    it "stops at a refusal by GitLab" do
+      with_project do |root|
+        repository = Packager::Repository.new("gitlab.com", "acme", "demo")
+        report = Packager::CommitStatus.new(repository, "a" * 40, "test")
+        ["glab: 403 Forbidden (HTTP 403)", "glab: HTTP 401"].each do |message|
+          with_environment(fake_glab(root, %(echo "#{message}" >&2\nexit 1))) do
+            error = expect_raises(Packager::Error, message) do
+              report.post_when_available(Packager::CommitStatus::State::Success, "Passed", 1.minute, 1.millisecond)
+            end
+            error.should_not be_a(Packager::CommitStatus::Unavailable)
+          end
+        end
+        glab_calls(root).size.should eq(2)
+      end
+    end
+
+    it "accepts a GitLab status that is already pending" do
+      with_project do |root|
+        repository = Packager::Repository.new("gitlab.com", "acme", "demo")
+        report = Packager::CommitStatus.new(repository, "a" * 40, "test")
+        body = %(echo "glab: Cannot transition status via :enqueue from :pending (HTTP 400)" >&2\nexit 1)
+        with_environment(fake_glab(root, body)) do
+          report.post(Packager::CommitStatus::State::Pending, "Running")
+          expect_raises(Packager::CommitStatus::Unavailable) do
+            report.post(Packager::CommitStatus::State::Success, "Passed")
+          end
+        end
+      end
+    end
+
     it "limits how long a command may take" do
       elapsed = Time.measure do
         expect_raises(Packager::Command::TimedOut, "did not finish within") do
@@ -1249,12 +1325,14 @@ describe "workflow engine" do
       elapsed.should be < 10.seconds
     end
 
-    it "accepts only hosts that serve GitHub" do
+    it "accepts only hosts that serve GitHub or GitLab" do
       with_project do |root|
         with_environment(fake_gh(root, %(echo '{"hosts":{}}')).merge({"GH_HOST" => "git.example.invalid"})) do
           Packager::Repository.resolve("https://github.com/acme/demo.git").to_s.should eq("acme/demo")
           Packager::Repository.resolve("https://git.example.invalid/acme/demo.git").to_s.should eq("acme/demo")
-          Packager::Repository.resolve("https://gitlab.com/acme/demo.git").should be_nil
+          Packager::Repository.resolve("https://gitlab.com/acme/tools/demo.git").to_s.should eq("acme/tools/demo")
+          Packager::Repository.resolve("https://github.com/acme/tools/demo.git").should be_nil
+          Packager::Repository.resolve("https://tangled.org/acme.example/demo").should be_nil
         end
       end
     end
@@ -1334,14 +1412,14 @@ describe "workflow engine" do
       end
     end
 
-    it "requires a commit and a GitHub remote" do
+    it "requires a commit and a remote that takes statuses" do
       with_project do |root|
         project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}), "/srv/git/demo.git")
         environment = fake_gh(root)
         {
           ["--status"]                         => "--status requires --clean or --revision",
           ["--status", "--clean", "--dry-run"] => "--status cannot be combined with --list or --dry-run",
-          ["--status", "--clean"]              => "--status requires a push remote on GitHub",
+          ["--status", "--clean"]              => "--status requires a push remote on GitHub or gitlab.com",
         }.each do |options, message|
           status, _, errors = run_cli(["run", "test", project] + options, environment)
           status.should eq(1)

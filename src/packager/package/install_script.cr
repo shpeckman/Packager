@@ -1,8 +1,9 @@
 require "../error"
 require "../manifest/manifest"
+require "./release_host"
 
 module Packager
-  # Writes the script that downloads and installs a package from its GitHub release.
+  # Writes the script that downloads and installs a package from its release.
   module InstallScript
     FILENAME = "install.sh"
 
@@ -25,7 +26,7 @@ module Packager
         for tag in "v$version" "$version"; do
           status=0
           curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-            --output "$2" "$releases/$tag/$1" 2>"$work/error" || status=$?
+            --output "$2" "$releases/$tag$downloads/$1" 2>"$work/error" || status=$?
           [ "$status" -ne 0 ] || return 0
           [ "$status" -eq 22 ] || break
         done
@@ -110,25 +111,28 @@ module Packager
       main "$@"
       SCRIPT
 
-    # Returns the shell command that installs the latest release of *repository*.
+    # Returns the shell command that installs the latest release of *repository*,
+    # written as `ReleaseHost.parse` accepts it.
     def self.command(repository : String) : String
-      "curl -fsSL https://github.com/#{repository}/releases/latest/download/#{FILENAME} | sh"
+      "curl -fsSL #{ReleaseHost.parse(repository).latest(FILENAME)} | sh"
     end
 
     # Writes the script for *packages*, the platform, file name and SHA-256 of
     # each `.run` file, to *path*.
     def self.write(path : String, manifest : Manifest, repository : String,
                    packages : Array(Tuple(String?, String, String))) : Nil
+      host = ReleaseHost.parse(repository)
       File.open(path, "w", perm: 0o755) do |io|
         io.puts "#!/bin/sh"
         io.puts MARKER
-        io.puts "# Installs #{manifest.name} #{manifest.version} from https://github.com/#{repository}."
+        io.puts "# Installs #{manifest.name} #{manifest.version} from #{host.url}."
         io.puts "# Options are passed on: --prefix DIRECTORY, --force, --list, --verify, --help."
         io.puts "set -eu"
         io.puts
         io.puts "name=#{quote(manifest.name)}"
         io.puts "version=#{quote(manifest.version)}"
-        io.puts "releases=#{quote("https://github.com/#{repository}/releases/download")}"
+        io.puts "releases=#{quote(host.releases_url)}"
+        io.puts "downloads=#{quote(host.downloads_path)}"
         io.puts "entrypoint=#{quote(manifest.entrypoint || "")}"
         io.puts
         io.puts "select_package() {"

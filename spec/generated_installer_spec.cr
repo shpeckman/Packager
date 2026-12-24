@@ -2,11 +2,12 @@ require "./spec_helper"
 
 private RELEASES = "https://github.com/acme/demo/releases/download"
 
-# Creates a project whose manifest names the repository acme/demo.
-private def create_repository_project(root : String, formats = ["run"], platforms : Array(String)? = nil) : Nil
+# Creates a project whose manifest names *repository*.
+private def create_repository_project(root : String, formats = ["run"], platforms : Array(String)? = nil,
+                                      repository = "acme/demo") : Nil
   create_project(root)
   update_manifest(root) do |manifest|
-    manifest.repository = "acme/demo"
+    manifest.repository = repository
     manifest.formats = formats
     manifest.platforms = platforms if platforms
   end
@@ -131,7 +132,9 @@ describe "generated install.sh" do
   it "rejects invalid repositories and manifests without the run format" do
     with_project do |root|
       create_repository_project(root)
-      ["demo", "acme/demo/x", "acme/de mo", "https://github.com/acme/demo", "acme/$(id)", "acme/demo\n"].each do |repository|
+      ["demo", "acme/demo/x", "acme/de mo", "acme/$(id)", "acme/demo\n",
+       "https://example.com/acme/demo", "http://gitlab.com/acme/demo", "https://gitlab.com/acme", "https://gitlab.com/acme/demo/-/releases",
+       "https://tangled.org/acme.com", "https://tangled.org/acme.com/demo/tags", "https://tangled.org/acme.com/$(id)"].each do |repository|
         manifest = Packager::Manifest.from_json(File.read(File.join(root, "packager.json")))
         manifest.repository = repository
         expect_raises(Packager::Error, "OWNER/NAME") { manifest.validate! }
@@ -141,6 +144,48 @@ describe "generated install.sh" do
       status.should eq(1)
       errors.should contain("repository needs the run format")
     end
+  end
+
+  {
+    "https://github.com/acme/demo" => {
+      "https://github.com/acme/demo/releases/download/1.2.0/demo-1.2.0.run",
+      "curl -fsSL https://github.com/acme/demo/releases/latest/download/install.sh | sh",
+    },
+    "https://gitlab.com/acme/tools/demo" => {
+      "https://gitlab.com/acme/tools/demo/-/releases/1.2.0/downloads/demo-1.2.0.run",
+      "curl -fsSL https://gitlab.com/acme/tools/demo/-/releases/permalink/latest/downloads/install.sh | sh",
+    },
+    "https://tangled.org/acme.example.com/demo" => {
+      "https://tangled.org/acme.example.com/demo/tags/1.2.0/download/demo-1.2.0.run",
+      %(curl -fsSL "$(curl -fsSLo /dev/null -w '%{url_effective}' https://tangled.org/acme.example.com/demo/tags/latest)/download/install.sh" | sh),
+    },
+  }.each do |repository, (url, command)|
+    it "installs from #{repository}" do
+      with_project do |root|
+        create_repository_project(root, repository: repository)
+        status, output, _ = run_cli(["build", root])
+        status.should eq(0)
+        output.should contain("install #{command}\n")
+        install(root)[0].should eq(1)
+        requests(root).should eq([url.sub("/1.2.0/", "/v1.2.0/"), url])
+
+        asset = File.join(root, "releases", url.lchop("#{RELEASES}/"))
+        Dir.mkdir_p(File.dirname(asset))
+        FileUtils.cp(File.join(root, "dist/demo-1.2.0.run"), asset)
+        install(root)[0].should eq(0)
+        File.exists?(File.join(root, "home/.local/bin/demo")).should be_true
+      end
+    end
+  end
+
+  it "accepts in the schema what the manifest accepts" do
+    pattern = Regex.new(Packager::ReleaseHost::PATTERN)
+    ["acme/demo", "https://gitlab.com/a/b/c", "https://tangled.org/did:plc:abc/demo"].each do |repository|
+      pattern.matches?(repository).should be_true
+      Packager::ReleaseHost.parse(repository)
+    end
+    pattern.matches?("https://example.com/acme/demo").should be_false
+    run_cli(["schema"])[1].should contain("gitlab")
   end
 
   it "installs to ~/.local and upgrades with --force" do

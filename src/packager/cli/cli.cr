@@ -97,7 +97,7 @@ module Packager
 
       # Registers the options that a push hook accepts too.
       def register_common(options : OptionParser) : Nil
-        options.on("--status", "Set the commit status on GitHub with gh") { @status = true }
+        options.on("--status", "Set the commit status on GitHub (gh) or GitLab (glab)") { @status = true }
         options.on("-j N", "--jobs N", "Run up to N jobs at once (default: 1)") do |value|
           @jobs = value.to_i? || 0
           raise Error.new("--jobs must be a whole number of at least 1: #{value.inspect}") if @jobs < 1
@@ -150,7 +150,7 @@ module Packager
       def status_repository(project : String) : Repository?
         return unless @status
         raise Error.new("--status requires --clean or --revision, so that the status describes a commit") unless @revision
-        Repository.resolve(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub")
+        Repository.resolve(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub or gitlab.com")
       end
 
       # Yields the manifest builder and the environment changes for the steps,
@@ -339,14 +339,14 @@ module Packager
         return
       end
       raise Error.new("ci accepts at most one project directory") if args.size > 1
-      github = GitHub.detect(@stderr)
-      annotate(github) do
+      reporter = Reporter.detect(@stderr)
+      annotate(reporter) do
         log = log(settings.json?)
         report = Cancellation.trap do |cancellation|
           builder = settings.builder(args[0]? || ".", log, @stderr, cancellation)
           Report.new(builder.manifest, CI.new(builder, tag, reproducible, log).run, builder.install_script)
         end
-        github.try(&.publish(report))
+        reporter.try(&.publish(report))
         report.write(@stdout, settings.json?)
       end
     end
@@ -363,8 +363,8 @@ module Packager
         return
       end
       # Group markers must share a stream with the step output to stay in order.
-      github = GitHub.detect(@stdout) unless settings.list? || settings.dry_run?
-      annotate(github) do
+      reporter = Reporter.detect(@stdout) unless settings.list? || settings.dry_run?
+      annotate(reporter) do
         name = settings.list? ? nil : args.shift?
         raise Error.new("run requires a workflow name; use packager run --list to see the available workflows") unless settings.list? || name
         raise Error.new("run accepts at most one project directory") if args.size > 1
@@ -377,7 +377,7 @@ module Packager
           settings.open(project, @stdout, @stderr) do |builder, environment, commit, cache|
             if name
               runner = WorkflowRunner.new(
-                builder.root, builder.manifest, @stdout, @stderr, github, @packager,
+                builder.root, builder.manifest, @stdout, @stderr, reporter, @packager,
                 environment: environment, cancellation: cancellation, parallel: settings.jobs, cache: cache
               )
               if settings.dry_run?
@@ -574,11 +574,11 @@ module Packager
       if repository = Repository.resolve(url)
         start_report(top, repository, name, results)
       else
-        @stderr.puts("packager: no commit status, the remote is not on GitHub")
+        @stderr.puts("packager: no commit status, the remote is not on GitHub or gitlab.com")
       end
     end
 
-    # GitHub accepts a status only after the push, which waits for the hook to end.
+    # The host accepts a status only after the push, which waits for the hook to end.
     private def start_report(top : String, repository : Repository, name : String, results : Array({String, String})) : Nil
       log = Git.path(top, "packager-status.log")
       command = [@packager, "hook", "report", "--", repository.host, repository.owner, repository.name, name]
@@ -614,11 +614,11 @@ module Packager
       raise Error.new(failures.join('\n')) unless failures.empty?
     end
 
-    # Reports a failure to GitHub before the command exits.
-    private def annotate(github : GitHub?, & : ->) : Nil
+    # Reports a failure to the CI service before the command exits.
+    private def annotate(reporter : Reporter?, & : ->) : Nil
       yield
     rescue ex : Error | IO::Error
-      github.try(&.error(ex.message || ex.class.name))
+      reporter.try(&.error(ex.message || ex.class.name))
       raise ex
     end
 
