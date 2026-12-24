@@ -1,3 +1,9 @@
+# Older versions do not let `**/` match zero directories in `File.match?`, so
+# excluded files in the project root would be packaged.
+{% if compare_versions(Crystal::VERSION, "1.16.0") < 0 %}
+  {% raise "Packager needs Crystal 1.16 or newer" %}
+{% end %}
+
 module Packager
   # Applies project globs without interpreting literal root path characters.
   module Glob
