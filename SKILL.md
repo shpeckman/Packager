@@ -94,12 +94,19 @@ workflows:
         run: [packager, ci, --reproducible]
 ```
 
-- Workflow fields: `description`, `needs`, `env`, and required `steps`. Step fields: required `run`, plus `name`, `env`, and `directory` relative to the project root.
-- `packager run NAME` runs `needs` first, each workflow once, and stops at the first failed step with exit status 1. `--dry-run` prints the steps, `--list` prints the workflows.
+- Workflow fields: `description`, `needs`, `env`, `secrets`, `matrix`, and required `steps`. Step fields: required `run`, plus `name`, `env`, `directory` relative to the project root, `timeout` in seconds, `when` (`success`, `failure`, `always`), and `continue-on-error`.
+- `packager run NAME` runs `needs` first, each workflow once. After a failed step only steps with `when: failure` or `when: always` run, workflows that need the failed one are skipped, and the exit status is 1. `--dry-run` prints the steps, `--list` prints the workflows.
+- `--clean` runs in a temporary checkout of the last commit, `--revision REV` in one of another commit. Everything written there, including `dist/`, is removed afterwards. `--config` must name a file inside the repository.
+- `matrix` maps keys to lists of strings (`python: ["3.9", "3.13"]`) and runs the workflow once per combination. `{matrix.KEY}` is replaced in `run`, `name`, `directory`, and `env` values.
+- `--jobs N` runs up to N workflows and matrix combinations at once; the default is 1. They share the project directory and must not write the same paths.
 - `run` is an argument array without implicit shell. `packager` as executable means the running binary; pass `--config` in that step when the manifest is not the default one.
 - `env` values must be strings (`PORT: "8080"`). Step values override workflow values. Names starting with `PACKAGER_` are reserved.
-- Steps receive `PACKAGER_PROJECT`, `PACKAGER_NAME`, `PACKAGER_VERSION`, and `PACKAGER_WORKFLOW`.
-- `build` and `ci` never start workflows. Packager 0.5.0 and older reject manifests with `workflows`.
+- Steps receive `PACKAGER_PROJECT`, `PACKAGER_NAME`, `PACKAGER_VERSION`, `PACKAGER_WORKFLOW`, and `PACKAGER_ENV`.
+- A step appends `NAME=value` or `NAME<<END` … `END` lines to the file `$PACKAGER_ENV` to set variables for the later steps of the same workflow.
+- `secrets` lists names of environment variables that must be set. Their values are masked in output. Never write a secret value into the manifest.
+- `--status` sets the GitHub commit status `packager/WORKFLOW` through `gh`. It needs `--clean` or `--revision` and a commit that is already on GitHub. Statuses are visible to others, so use it only when the user asks.
+- `packager hook install NAME` writes a `pre-push` hook that tests the newest commit of each pushed branch or tag in a clean checkout and stops the push on failure. With `--status` it reports passed commits after the push. It changes the user's repository, so install it only when the user asks.
+- `build` and `ci` never start workflows. Packager 0.5.0 and older reject manifests with `workflows`; later versions reject workflow fields they do not know.
 
 Workflow steps have the same trust boundary as actions.
 
@@ -114,6 +121,10 @@ packager ci --reproducible
 packager ci --tag v1.0.0
 packager run --list
 packager run release
+packager run test --clean
+packager run test --clean --status
+packager hook install test
+packager run test --jobs 4
 packager inspect dist/my-app-1.0.0.tar.gz --json
 packager verify dist/my-app-1.0.0.run --require-checksum
 ```

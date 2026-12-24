@@ -49,6 +49,8 @@ module Packager
       JSON::Schema::Validator.new(document()).validate(document)
     end
 
+    private VARIABLE_NAME = "^(?!#{Workflow::RESERVED_PREFIX})[^=]+$"
+
     private def self.constrain_workflows(schema : JSON::Any) : Nil
       workflows = schema.as_h
       workflows["propertyNames"] = JSON.parse({pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"}.to_json)
@@ -56,6 +58,13 @@ module Packager
       workflow["additionalProperties"] = JSON::Any.new(false)
       workflow["required"] = string_array(["steps"])
       constrain_environment(workflow["properties"]["env"])
+      secrets = workflow["properties"]["secrets"].as_h
+      secrets["uniqueItems"] = JSON::Any.new(true)
+      secrets["items"].as_h["pattern"] = JSON::Any.new(VARIABLE_NAME)
+      matrix = workflow["properties"]["matrix"].as_h
+      matrix["propertyNames"] = JSON.parse({pattern: "^[A-Za-z_][A-Za-z0-9_-]*$"}.to_json)
+      matrix["additionalProperties"].as_h["minItems"] = JSON::Any.new(1_i64)
+      matrix["additionalProperties"].as_h["uniqueItems"] = JSON::Any.new(true)
       steps = workflow["properties"]["steps"].as_h
       steps["minItems"] = JSON::Any.new(1_i64)
       step = steps["items"].as_h
@@ -63,10 +72,11 @@ module Packager
       step["required"] = string_array(["run"])
       constrain_command(step["properties"]["run"])
       constrain_environment(step["properties"]["env"])
+      step["properties"]["timeout"].as_h["minimum"] = JSON::Any.new(1_i64)
     end
 
     private def self.constrain_environment(schema : JSON::Any) : Nil
-      schema.as_h["propertyNames"] = JSON.parse({pattern: "^(?!#{Workflow::RESERVED_PREFIX})[^=]+$"}.to_json)
+      schema.as_h["propertyNames"] = JSON.parse({pattern: VARIABLE_NAME}.to_json)
     end
 
     private def self.constrain_command(schema : JSON::Any) : Nil
