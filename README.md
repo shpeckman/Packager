@@ -28,14 +28,14 @@ make build
 Install the latest published release to `$HOME/.local/bin` without elevated privileges:
 
 ```sh
-curl -fsSL https://github.com/shpeckman/packager/releases/latest/download/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | sh
 ```
 
-The installer detects Linux `x86_64` or `arm64`, verifies the archive SHA-256 checksum, checks for missing shared libraries, and installs only `packager` under the user-local binary directory. Set `PACKAGER_PREFIX` or `PACKAGER_BINDIR` for another location, `PACKAGER_TAG` for a specific release tag, or `PACKAGER_REPOSITORY` for a fork:
+The installer downloads the release's `.tar.gz` package, verifies its SHA-256 checksum, checks for missing shared libraries, and installs only `packager` under the user-local binary directory. Packages are published for Linux `x86_64` only; on other architectures, install from source. Set `PACKAGER_PREFIX` or `PACKAGER_BINDIR` for another location, `PACKAGER_TAG` for a specific release tag, or `PACKAGER_REPOSITORY` for a fork:
 
 ```sh
-curl -fsSL https://github.com/shpeckman/packager/releases/latest/download/install.sh | PACKAGER_PREFIX="$HOME/.packager-local" sh
-curl -fsSL https://github.com/shpeckman/packager/releases/latest/download/install.sh | PACKAGER_TAG=v0.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | PACKAGER_PREFIX="$HOME/.packager-local" sh
+curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | PACKAGER_TAG=v0.7.1 sh
 ```
 
 Release binaries are dynamically linked. Required shared libraries include glibc, OpenSSL `libcrypto`, PCRE2, Boehm GC, `libgcc_s`, and zlib. Build releases on the oldest supported Linux baseline to avoid introducing newer glibc requirements.
@@ -72,33 +72,16 @@ Run `make test` for the spec suite and `make clean` to remove build and release 
 
 ## Release
 
-Build and test release artifacts for the current Linux architecture:
+Packager packages itself with its own `packager.json`:
 
 ```sh
-make release
+make test
+bin/packager build
 ```
 
-`dist/` then contains:
+`dist/` then contains `Packager-VERSION.run`, `Packager-VERSION.tar.gz`, and `Packager-VERSION.zip`, each with a `.sha256` sidecar. Upload all six files to the GitHub release with the tag `vVERSION`.
 
-```text
-packager-linux-x86_64.tar.gz
-packager-linux-x86_64.tar.gz.sha256
-install.sh
-```
-
-The archive contains the optimized binary, README, license, installer, and JSON schema. Artifact ownership and timestamps are normalized. On `arm64`, the archive and sidecar use `packager-linux-arm64` instead.
-
-Upload all three assets to the corresponding GitHub release. For an existing release with GitHub CLI:
-
-```sh
-gh release upload TAG \
-  dist/packager-linux-*.tar.gz \
-  dist/packager-linux-*.tar.gz.sha256 \
-  dist/install.sh \
-  --clobber
-```
-
-Keep the stable architecture-based filenames: the curl installer constructs those URLs directly. After publication, the latest-release curl command above needs no version-specific changes.
+Keep these names: the curl installer builds its URLs from the tag. It is served from the `main` branch, so changes to `install.sh` take effect when they are merged and must keep working with the latest published release.
 
 ## Quick start
 

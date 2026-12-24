@@ -150,7 +150,7 @@ The installer supports `--list`, `--verify`, `--prefix`, and `--force`. It valid
 Install Packager itself from a published release:
 
 ```sh
-curl -fsSL https://github.com/shpeckman/Packager/releases/latest/download/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | sh
 ```
 
 Or install from source:
