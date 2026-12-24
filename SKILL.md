@@ -98,10 +98,11 @@ workflows:
         run: [packager, ci, --reproducible]
 ```
 
-- Workflow fields: `description`, `needs`, `env`, `secrets`, `matrix`, and required `steps`. Step fields: required `run`, plus `name`, `env`, `directory` relative to the project root, `timeout` in seconds, `when` (`success`, `failure`, `always`), and `continue-on-error`.
+- Workflow fields: `description`, `needs`, `env`, `secrets`, `matrix`, `cache`, and required `steps`. Step fields: required `run`, plus `name`, `env`, `directory` relative to the project root, `timeout` in seconds, `when` (`success`, `failure`, `always`), and `continue-on-error`.
 - `packager run NAME` runs `needs` first, each workflow once. After a failed step only steps with `when: failure` or `when: always` run, workflows that need the failed one are skipped, and the exit status is 1. `--dry-run` prints the steps, `--list` prints the workflows.
-- `--clean` runs in a temporary checkout of the last commit, `--revision REV` in one of another commit. Everything written there, including `dist/`, is removed afterwards. `--config` must name a file inside the repository.
-- `matrix` maps keys to lists of strings (`python: ["3.9", "3.13"]`) and runs the workflow once per combination. `{matrix.KEY}` is replaced in `run`, `name`, `directory`, and `env` values.
+- `--clean` runs in a temporary checkout of the last commit, `--revision REV` in one of another commit. Everything written there, including `dist/`, is removed afterwards, except cached directories. `--config` must name a file inside the repository.
+- `cache: { directories: [lib], key: [shard.lock] }` keeps directories between `--clean` and `--revision` runs while the contents of the key files stay the same. Both lists are required and hold literal relative paths. Entries never change for the same key. Nothing is stored after a failed step, even with `continue-on-error`, and the cache is not used when one of the directories exists before the first step. Compiler upgrades do not change the key. Do not cache committed directories or secrets.
+- `matrix` maps keys to lists of strings (`python: ["3.9", "3.13"]`) and runs the workflow once per combination. `{matrix.KEY}` is replaced in `run`, `name`, `directory`, `env` values, and `cache` paths.
 - `--jobs N` runs up to N workflows and matrix combinations at once; the default is 1. They share the project directory and must not write the same paths.
 - `run` is an argument array without implicit shell. `packager` as executable means the running binary; pass `--config` in that step when the manifest is not the default one.
 - `env` values must be strings (`PORT: "8080"`). Step values override workflow values. Names starting with `PACKAGER_` are reserved.

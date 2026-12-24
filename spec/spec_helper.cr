@@ -104,3 +104,25 @@ def create_workflow_project(root : String, workflows : String) : Nil
   File.write(File.join(root, "README.md"), "demo\n")
   File.write(File.join(root, "packager.yml"), "name: demo\nversion: 1.2.0\nfiles: [README.md]\nworkflows:\n#{workflows.gsub(/^/m, "  ")}\n")
 end
+
+# Runs git in *root* without the user's configuration, hooks or signing.
+def git(root : String, *arguments : String) : String
+  output = IO::Memory.new
+  errors = IO::Memory.new
+  identity = ["-c", "user.name=Spec", "-c", "user.email=spec@example.invalid"]
+  status = Process.run(
+    "git", identity + arguments.to_a,
+    chdir: root,
+    env: {"GIT_CONFIG_GLOBAL" => "/dev/null", "GIT_CONFIG_SYSTEM" => "/dev/null"},
+    output: output, error: errors
+  )
+  raise "git #{arguments.join(' ')}: #{errors}" unless status.success?
+  output.to_s.strip
+end
+
+def commit_all(root : String) : String
+  git(root, "init", "--quiet") unless Dir.exists?(File.join(root, ".git"))
+  git(root, "add", "--all")
+  git(root, "commit", "--quiet", "--message", "snapshot")
+  git(root, "rev-parse", "HEAD")
+end

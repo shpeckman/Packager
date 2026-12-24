@@ -22,6 +22,8 @@ module Packager
     property env : Hash(String, String) = {} of String => String
     @[JSON::Field(description: "Names of environment variables that must be set and are masked in output")]
     property secrets : Array(String) = [] of String
+    @[JSON::Field(description: "Directories to keep between runs in a clean checkout")]
+    property cache : Cache? = nil
     @[JSON::Field(description: "Commands to run in order")]
     property steps : Array(Step)
 
@@ -77,12 +79,14 @@ module Packager
       workflow = dup
       workflow.matrix = {} of String => Array(String)
       workflow.env = @env.transform_values { |value| Matrix.expand(value, leg, label) }
+      workflow.cache = @cache.try(&.resolve(leg, "#{label} cache"))
       workflow.steps = @steps.map_with_index { |step, index| step.resolve(leg, "#{label} step #{index + 1}") }
       workflow
     end
 
     protected def validate_steps!(label : String) : Nil
       validate_environment!(@env, label)
+      @cache.try { |cache| validate_cache!(cache, "#{label} cache") }
       @steps.each_with_index do |step, index|
         step_label = "#{label} step #{index + 1}"
         raise Error.new("#{step_label} must not have an empty command") if step.run.empty?
@@ -120,6 +124,19 @@ module Packager
       raise Error.new("#{label} secrets must be unique") unless @secrets.uniq.size == @secrets.size
     end
 
+    private def validate_cache!(cache : Cache, label : String) : Nil
+      raise Error.new("#{label} must name at least one directory") if cache.directories.empty?
+      raise Error.new("#{label} must name at least one key file") if cache.key.empty?
+      cache.directories.each { |path| validate_relative_path!(path, "#{label} directory") }
+      cache.key.each { |path| validate_relative_path!(path, "#{label} key file") }
+      raise Error.new("#{label} key files must be unique") unless cache.key.uniq.size == cache.key.size
+      cache.directories.each_combination(2) do |(first, second)|
+        if first == second || first.starts_with?("#{second}/") || second.starts_with?("#{first}/")
+          raise Error.new("#{label} directories must not overlap: #{first.inspect} and #{second.inspect}")
+        end
+      end
+    end
+
     private def validate_environment!(env : Hash(String, String), label : String) : Nil
       env.each { |name, value| Workflow.validate_variable!(name, value, label) }
     end
@@ -133,6 +150,30 @@ module Packager
       # Returns whether a step runs after its workflow has *failed* or not.
       def met?(failed : Bool) : Bool
         always? || failed == failure?
+      end
+    end
+
+    # Names directories that runs in a clean checkout take over from earlier ones.
+    class Cache
+      include JSON::Serializable
+      include JSON::Serializable::Strict
+
+      @[JSON::Field(description: "Project-relative directories to keep")]
+      property directories : Array(String)
+      @[JSON::Field(description: "Project-relative files whose contents select the kept version")]
+      property key : Array(String)
+
+      def initialize(@directories : Array(String), @key : Array(String))
+      end
+
+      # Returns a copy whose placeholders are replaced by the values of *leg*.
+      #
+      # :nodoc:
+      def resolve(leg : Matrix::Leg, label : String) : Cache
+        Cache.new(
+          @directories.map { |path| Matrix.expand(path, leg, label) },
+          @key.map { |path| Matrix.expand(path, leg, label) }
+        )
       end
     end
 
