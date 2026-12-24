@@ -312,13 +312,15 @@ describe "workflow engine" do
 
   # These run the real program, because signals reach a whole process.
   describe "signals" do
+    # Not the constant of the program, so that a signal missing there fails.
+    signals = [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT]
     directory = ""
     program = ""
     quiet = {"GITHUB_ACTIONS" => "false", "GIT_CONFIG_GLOBAL" => "/dev/null", "GIT_CONFIG_SYSTEM" => "/dev/null"}
 
     before_all do
       # A shell starts background jobs with some signals ignored, and children inherit that.
-      Packager::Cancellation::SIGNALS.each(&.reset)
+      signals.each(&.reset)
       directory = File.join(Dir.tempdir, "packager-spec-#{Random::Secure.hex(8)}")
       Dir.mkdir_p(directory)
       program = File.join(directory, "packager")
@@ -333,7 +335,7 @@ describe "workflow engine" do
     after_all { FileUtils.rm_rf(directory) }
 
     it "stops the step and exits with 128 plus the signal number" do
-      Packager::Cancellation::SIGNALS.each do |signal|
+      signals.each do |signal|
         with_project do |root|
           create_workflow_project(root, <<-YAML)
             test:
@@ -1308,6 +1310,52 @@ describe "workflow engine" do
       end
     end
 
+    it "orders equally long rewrites by the first setting of their base" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        config = File.join(root, "gitconfig")
+        File.write(config, <<-CONFIG)
+          [url "https://c.example.invalid/"]
+            insteadOf = foo:
+          [url "https://a.example.invalid/"]
+            pushInsteadOf = foo:
+          [url "https://b.example.invalid/"]
+            pushInsteadOf = gh:
+          [url "https://c.example.invalid/"]
+            pushInsteadOf = gh:
+          [url "https://a.example.invalid/"]
+            pushInsteadOf = gh:
+          CONFIG
+        with_environment(fake_gh(root).merge({"GIT_CONFIG_GLOBAL" => config})) do
+          git(project, "config", "remote.pushDefault", "gh:o/r")
+          Packager::Git.push_url(project).should eq("https://a.example.invalid/o/r")
+        end
+      end
+    end
+
+    it "finds the push remote of a branch that shares its name with a tag" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        with_environment(fake_gh(root)) do
+          branch = git(project, "symbolic-ref", "--short", "HEAD")
+          git(project, "tag", branch)
+          git(project, "config", "branch.#{branch}.pushRemote", "https://github.com/fork/demo.git")
+          Packager::Git.push_url(project).should eq("https://github.com/fork/demo.git")
+        end
+      end
+    end
+
+    it "uses the only remote whatever its name" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        with_environment(fake_gh(root)) do
+          url = Packager::Git.push_url(project)
+          git(project, "remote", "rename", "origin", "up")
+          Packager::Git.push_url(project).should eq(url)
+        end
+      end
+    end
+
     it "requires a commit and a GitHub remote" do
       with_project do |root|
         project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}), "/srv/git/demo.git")
@@ -1388,6 +1436,42 @@ describe "workflow engine" do
         status.should eq(1)
         errors.should contain("was not installed by Packager")
         File.read(hook).should eq("#!/bin/sh\n")
+      end
+    end
+
+    it "keeps a hook that was changed after its installation" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        hook = File.join(project, ".git/hooks/pre-push")
+        environment = fake_gh(root)
+        run_cli(["hook", "install", "test", project], environment)[0].should eq(0)
+        original = File.read(hook)
+        {
+          original.sub("\nexec ", "\n./my-own-check || exit 1\nexec "),
+          original.sub("\nexec ", "\nexec env A=$(my-own-check) "),
+          original + "my-own-check\n",
+          "#!/bin/sh\nmy-lint || exit 1\n" + original.lchop("#!/bin/sh\n"),
+        }.each do |content|
+          File.write(hook, content)
+          {["hook", "uninstall", project], ["hook", "install", "test", project]}.each do |arguments|
+            status, _, errors = run_cli(arguments, environment)
+            status.should eq(1)
+            errors.should contain("was changed after its installation")
+            File.read(hook).should eq(content)
+          end
+        end
+      end
+    end
+
+    it "recognizes its own hook with unusual paths and options" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        with_environment(fake_gh(root)) do
+          {"/opt/packager", "/opt/it's\nan \"odd\" $path/pack%ager", "/opt/päckager"}.each do |program|
+            2.times { Packager::PushHook.install(project, "test", program, ["--config", "/a b/c.yml", "--jobs", "2"]) }
+            File.exists?(Packager::PushHook.uninstall(project)).should be_false
+          end
+        end
       end
     end
 
