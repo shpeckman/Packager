@@ -355,4 +355,207 @@ describe "workflow engine" do
       end
     end
   end
+
+  describe "matrix" do
+    it "runs one job per combination with the values filled in" do
+      with_project do |root|
+        Dir.mkdir(File.join(root, "dir-a"))
+        Dir.mkdir(File.join(root, "dir-b"))
+        create_workflow_project(root, <<-'YAML')
+          test:
+            matrix: {dir: [a, b], python: ["3.9", "3.10"]}
+            env: {VERSION: "py{matrix.python}"}
+            steps:
+              - name: "on {matrix.python}"
+                directory: "dir-{matrix.dir}"
+                env: {BOTH: "{matrix.dir}{matrix.python}"}
+                run: [sh, -c, "echo \"$(basename \"$PWD\") $VERSION $BOTH {matrix.python} {other} ${HOME:+{}}\""]
+          YAML
+        status, output, errors = run_cli(["run", "test", root])
+        errors.should eq("")
+        status.should eq(0)
+        output.lines.reject(&.starts_with?("workflow")).should eq([
+          "dir-a py3.9 a3.9 3.9 {other} {}",
+          "dir-a py3.10 a3.10 3.10 {other} {}",
+          "dir-b py3.9 b3.9 3.9 {other} {}",
+          "dir-b py3.10 b3.10 3.10 {other} {}",
+        ])
+        output.should contain("workflow test (dir=a, python=3.9) step 1/1 (on 3.9): ")
+      end
+    end
+
+    it "lists every combination in a dry run" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          test: {matrix: {os: [x, y]}, steps: [{run: [echo, "{matrix.os}"]}]}
+          YAML
+        status, output, _ = run_cli(["run", "test", root, "--dry-run"])
+        status.should eq(0)
+        output.should eq(%(workflow test (os=x) step 1/1: "echo" "x"\nworkflow test (os=y) step 1/1: "echo" "y"\n))
+      end
+    end
+
+    it "does not expand placeholders inside values" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          test: {matrix: {a: ["{matrix.b}"], b: [z]}, steps: [{run: [echo, "{matrix.a}"]}]}
+          YAML
+        _, output, _ = run_cli(["run", "test", root, "--dry-run"])
+        output.should contain(%("echo" "{matrix.b}"))
+      end
+    end
+
+    it "finishes the other combinations after a failure and skips dependents" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          test: {matrix: {code: ["0", "3", "1"]}, steps: [{run: [sh, -c, "touch ran-{matrix.code}; exit {matrix.code}"]}]}
+          all: {needs: [test], steps: [{run: [touch, ran-all]}]}
+          YAML
+        status, output, errors = run_cli(["run", "all", root])
+        status.should eq(1)
+        %w[0 3 1].each { |code| File.exists?(File.join(root, "ran-#{code}")).should be_true }
+        File.exists?(File.join(root, "ran-all")).should be_false
+        output.should contain("workflow all skipped: test did not succeed\n")
+        errors.lines.size.should eq(2)
+        errors.lines[0].should contain("workflow test (code=1) step 1/1 failed with status 1")
+        errors.lines[1].should contain("workflow test (code=3) step 1/1 failed with status 3")
+      end
+    end
+
+    it "rejects invalid matrices before running anything" do
+      many = (1..17).map { |value| %("#{value}") }.join(", ")
+      {
+        %(test: {matrix: {a: [x]}, steps: [{run: [touch, ran]}, {run: [echo, "{matrix.b}"]}]})                 => %(unknown matrix key "b"),
+        %(test: {steps: [{run: [touch, ran]}, {run: [echo, "{matrix.b}"]}]})                                   => %(unknown matrix key "b"),
+        %(test: {matrix: {a: []}, steps: [{run: [touch, ran]}]})                                               => "matrix",
+        %(test: {matrix: {a: [3.10]}, steps: [{run: [touch, ran]}]})                                           => "matrix",
+        %(test: {matrix: {"a b": [x]}, steps: [{run: [touch, ran]}]})                                          => "matrix",
+        %(test: {matrix: {a: [x, x]}, steps: [{run: [touch, ran]}]})                                           => "duplicate values",
+        %(test: {matrix: {a: [#{many}], b: [#{many}]}, steps: [{run: [touch, ran]}]})                          => "more than 256 combinations",
+        %(test: {matrix: {a: [x, ../..]}, steps: [{run: [touch, ran]}, {directory: "{matrix.a}", run: [ls]}]}) => "directory",
+      }.each do |workflows, message|
+        with_project do |root|
+          create_workflow_project(root, workflows)
+          [["check", root], ["run", "test", root]].each do |arguments|
+            status, _, errors = run_cli(arguments)
+            status.should eq(1)
+            errors.should contain(message)
+          end
+          File.exists?(File.join(root, "ran")).should be_false
+        end
+      end
+    end
+  end
+
+  describe "parallel jobs" do
+    # Each job waits for the file of the other one, so they only pass side by side.
+    meeting = <<-'YAML'
+      test:
+        matrix: {pair: ["1 2", "2 1"]}
+        steps:
+          - timeout: 10
+            run: [sh, -c, "set -- {matrix.pair}; echo begin $1; touch at-$1; until test -e at-$2; do sleep 0.05; done; echo oops $1 >&2; echo end $1"]
+      YAML
+
+    it "runs jobs at the same time without mixing their output" do
+      with_project do |root|
+        create_workflow_project(root, meeting)
+        status, output, errors = run_cli(["run", "test", root, "--jobs", "2"])
+        errors.should eq("")
+        status.should eq(0)
+        output.should contain("workflow test (pair=1 2) started\nworkflow test (pair=2 1) started\n")
+        output.should contain("begin 1\noops 1\nend 1\n")
+        output.should contain("begin 2\noops 2\nend 2\n")
+      end
+    end
+
+    it "keeps GitHub groups whole" do
+      with_project do |root|
+        create_workflow_project(root, meeting)
+        _, output, _ = run_cli(["run", "test", root, "-j2"], {"GITHUB_ACTIONS" => "true"})
+        markers = output.lines.select(&.starts_with?("::")).map { |line| line.split("::")[1] }
+        markers.map(&.split(' ').first).should eq(%w[group endgroup group endgroup])
+      end
+    end
+
+    it "waits for every combination of a needed workflow" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          build: {matrix: {wait: ["0", "0.4"]}, steps: [{run: [sh, -c, "sleep {matrix.wait}; touch built-{matrix.wait}"]}]}
+          all: {needs: [build], steps: [{run: [ls, built-0, built-0.4]}]}
+          YAML
+        status, _, errors = run_cli(["run", "all", root, "--jobs", "4"])
+        errors.should eq("")
+        status.should eq(0)
+      end
+    end
+
+    it "reports every failure and skips dependents" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          one: {steps: [{run: [sh, -c, "exit 3"]}]}
+          two: {steps: [{run: [sh, -c, "exit 4"]}]}
+          all: {needs: [one, two], steps: [{run: [touch, ran]}]}
+          YAML
+        status, output, errors = run_cli(["run", "all", root, "--jobs", "2"])
+        status.should eq(1)
+        errors.should contain("failed with status 3")
+        errors.should contain("failed with status 4")
+        output.should contain("workflow all skipped: ")
+        File.exists?(File.join(root, "ran")).should be_false
+      end
+    end
+
+    it "does not wait for a process that a step leaves behind" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          test: {matrix: {n: ["1", "2"]}, steps: [{run: [sh, -c, "sleep 30 & echo $! > pid-{matrix.n}; echo done {matrix.n}"]}]}
+          YAML
+        status, output = 0, ""
+        begin
+          elapsed = Time.measure { status, output, _ = run_cli(["run", "test", root, "--jobs", "2"]) }
+          status.should eq(0)
+          output.should contain("done 1\n")
+          output.should contain("done 2\n")
+          elapsed.should be < 10.seconds
+        ensure
+          Dir.glob(File.join(root, "pid-*")) { |path| Process.signal(Signal::KILL, File.read(path).to_i64) }
+        end
+      end
+    end
+
+    it "stops every running job when cancelled" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          test: {matrix: {n: ["1", "2", "3"]}, steps: [{run: [sh, -c, "echo $$ > tmp-{matrix.n}; mv tmp-{matrix.n} pid-{matrix.n}; exec sleep 30"]}]}
+          YAML
+        manifest = Packager::Builder.new(root).manifest
+        cancellation = Packager::Cancellation.new
+        paths = {"1", "2"}.map { |n| File.join(root, "pid-#{n}") }
+        spawn do
+          until paths.all? { |path| File.exists?(path) }
+            sleep 20.milliseconds
+          end
+          cancellation.cancel(Signal::TERM)
+        end
+        output = IO::Memory.new
+        runner = Packager::WorkflowRunner.new(root, manifest, output, output, cancellation: cancellation, parallel: 2)
+        expect_raises(Packager::Interrupted) { runner.run("test") }
+        paths.each { |path| alive?(File.read(path).to_i64).should be_false }
+        File.exists?(File.join(root, "pid-3")).should be_false
+      end
+    end
+
+    it "rejects invalid job counts" do
+      with_project do |root|
+        create_workflow_project(root, %(test: {steps: [{run: [touch, ran]}]}))
+        %w[0 -1 x].each do |jobs|
+          status, _, errors = run_cli(["run", "test", root, "--jobs=#{jobs}"])
+          status.should eq(1)
+          errors.should contain("--jobs must be a whole number of at least 1")
+        end
+        File.exists?(File.join(root, "ran")).should be_false
+      end
+    end
+  end
 end

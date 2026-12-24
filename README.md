@@ -319,6 +319,32 @@ workflows:
 
 The checkout is removed afterwards **with everything written to it**, including `dist/`. Write results that must survive to an absolute path outside the project. Submodules are not checked out.
 
+#### Matrix
+
+A workflow with a `matrix` runs once for each combination of its values:
+
+```yaml
+workflows:
+  test:
+    matrix:
+      python: ["3.9", "3.13"]
+      mode: [debug, release]
+    env:
+      MODE: "{matrix.mode}"
+    steps:
+      - run: ["python{matrix.python}", -m, pytest]
+```
+
+- `{matrix.KEY}` is replaced in `run`, `name`, `directory`, and `env` values. A key that the matrix does not declare is a manifest error. Other braces stay as they are.
+- Values must be strings, so quote numbers: YAML reads `3.10` as `3.1`. A matrix has at most 256 combinations.
+- A failed combination does not stop the others, but workflows that need this one are skipped.
+
+#### Parallel jobs
+
+`packager run NAME --jobs N` runs up to `N` workflows and matrix combinations at the same time, as soon as those they need have succeeded. The default is 1, in the listed order. The output of each one is printed as a whole when it ends.
+
+Parallel jobs share the project directory, so they must not write the same paths.
+
 ### Reproducibility
 
 With identical archive-tool versions, selected contents, paths, executable bits, manifest metadata, and Packager version, builds produce byte-identical artifacts. Files are sorted, non-executable modes become `0644`, executable modes become `0755`, ownership is normalized, and timestamps are fixed at `2000-01-01 00:00:00 UTC`. Archiver option environment variables are cleared, ZIP builds use UTC, and temporary workspaces are private to the current user.
@@ -369,6 +395,7 @@ packager run test
 packager run test path/to/project --config packager.yml
 packager run test --clean
 packager run test --revision v1.0.0
+packager run test --jobs 4
 ```
 
 Export the manifest schema:

@@ -11,7 +11,7 @@ module Packager
       packager check [PROJECT] [--config PATH]
       packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--json]
       packager ci [PROJECT] [--tag TAG] [--reproducible] [BUILD OPTIONS]
-      packager run NAME [PROJECT] [--config PATH] [--dry-run] [--clean] [--revision REV]
+      packager run NAME [PROJECT] [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N]
       packager run --list [PROJECT] [--config PATH]
       packager schema [--output PATH]
       packager skill
@@ -56,6 +56,7 @@ module Packager
       getter? list = false
       getter? dry_run = false
       getter? help = false
+      getter jobs = 1
       @config : String? = nil
       @revision : String? = nil
 
@@ -64,6 +65,10 @@ module Packager
         options.on("--dry-run", "Show the steps without running them") { @dry_run = true }
         options.on("--clean", "Run in a temporary checkout of the last commit") { @revision ||= "HEAD" }
         options.on("--revision REV", "Run in a temporary checkout of REV; implies --clean") { |value| @revision = value }
+        options.on("-j N", "--jobs N", "Run up to N jobs at once (default: 1)") do |value|
+          @jobs = value.to_i? || 0
+          raise Error.new("--jobs must be a whole number of at least 1: #{value.inspect}") if @jobs < 1
+        end
         options.on("--config PATH", "Manifest path relative to the project") { |value| @config = value }
         options.on("-h", "--help", "Show this help") { @help = true }
       end
@@ -264,7 +269,7 @@ module Packager
             if name
               runner = WorkflowRunner.new(
                 builder.root, builder.manifest, @stdout, @stderr, github,
-                environment: environment, cancellation: cancellation
+                environment: environment, cancellation: cancellation, parallel: settings.jobs
               )
               settings.dry_run? ? runner.preview(name) : runner.run(name)
             else

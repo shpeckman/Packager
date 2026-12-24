@@ -56,6 +56,9 @@ module Packager
       workflow["additionalProperties"] = JSON::Any.new(false)
       workflow["required"] = string_array(["steps"])
       constrain_environment(workflow["properties"]["env"])
+      matrix = workflow["properties"]["matrix"].as_h
+      matrix["propertyNames"] = JSON.parse({pattern: "^[A-Za-z_][A-Za-z0-9_-]*$"}.to_json)
+      matrix["additionalProperties"].as_h["minItems"] = JSON::Any.new(1_i64)
       steps = workflow["properties"]["steps"].as_h
       steps["minItems"] = JSON::Any.new(1_i64)
       step = steps["items"].as_h

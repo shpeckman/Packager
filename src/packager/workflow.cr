@@ -1,5 +1,6 @@
 require "json"
 require "json-schema"
+require "./matrix"
 
 module Packager
   # Describes a named sequence of commands that can depend on other workflows.
@@ -15,6 +16,8 @@ module Packager
     property description : String = ""
     @[JSON::Field(description: "Workflows that must succeed first, in this order")]
     property needs : Array(String) = [] of String
+    @[JSON::Field(description: "Values to run the steps with, one job per combination; {matrix.KEY} inserts a value")]
+    property matrix : Hash(String, Array(String)) = {} of String => Array(String)
     @[JSON::Field(description: "Environment variables for every step")]
     property env : Hash(String, String) = {} of String => String
     @[JSON::Field(description: "Commands to run in order")]
@@ -54,6 +57,28 @@ module Packager
       end
       label = "workflow #{name.inspect}"
       raise Error.new("#{label} must contain at least one step") if @steps.empty?
+      Matrix.validate!(@matrix, label)
+      # Rules apply to the final values, which a matrix value can change.
+      Matrix.legs(@matrix).each do |leg|
+        leg_label = "#{label}#{Matrix.suffix(leg)}"
+        resolve(leg, leg_label).validate_steps!(leg_label)
+      end
+    end
+
+    # Returns a copy without a matrix whose placeholders are replaced by the values of *leg*.
+    #
+    # Raises `Error` starting with *label* when a placeholder names an unknown key.
+    #
+    # :nodoc:
+    def resolve(leg : Matrix::Leg, label : String) : Workflow
+      workflow = dup
+      workflow.matrix = {} of String => Array(String)
+      workflow.env = @env.transform_values { |value| Matrix.expand(value, leg, label) }
+      workflow.steps = @steps.map_with_index { |step, index| step.resolve(leg, "#{label} step #{index + 1}") }
+      workflow
+    end
+
+    protected def validate_steps!(label : String) : Nil
       validate_environment!(@env, label)
       @steps.each_with_index do |step, index|
         step_label = "#{label} step #{index + 1}"
@@ -119,6 +144,18 @@ module Packager
       property? continue_on_error : Bool = false
 
       def initialize(@run : Array(String))
+      end
+
+      # Returns a copy whose placeholders are replaced by the values of *leg*.
+      #
+      # :nodoc:
+      def resolve(leg : Matrix::Leg, label : String) : Step
+        step = dup
+        step.run = @run.map { |argument| Matrix.expand(argument, leg, label) }
+        step.name = Matrix.expand(@name, leg, label)
+        step.env = @env.transform_values { |value| Matrix.expand(value, leg, label) }
+        step.directory = @directory.try { |path| Matrix.expand(path, leg, label) }
+        step
       end
     end
   end
