@@ -1,12 +1,14 @@
+require "uri"
 require "../system/command"
 require "../error"
 require "./repository"
 
 module Packager
-  # The status that a workflow gives a commit on GitHub, set with the `gh` command.
+  # The status that a workflow gives a commit, set with the `gh` command on GitHub
+  # and with `glab` on GitLab.
   class CommitStatus
     # Raised when setting a status failed but may work later, for example
-    # because GitHub does not have the commit yet.
+    # because the host does not have the commit yet.
     class Unavailable < Error
     end
 
@@ -24,7 +26,7 @@ module Packager
     # How long `#track` keeps trying to replace the pending status.
     FINAL_PATIENCE = 10.seconds
 
-    # The time that one call of `gh` may take.
+    # The time that one call of `gh` or `glab` may take.
     CALL_LIMIT = 30.seconds
 
     def initialize(@repository : Repository, @commit : String, @workflow : String)
@@ -40,24 +42,12 @@ module Packager
     #
     # Raises `Unavailable` when a later attempt may succeed, otherwise `Error`.
     def post(state : State, description : String) : Nil
-      result = Command.run("gh", [
-        "api", "--hostname", @repository.host, "--method", "POST", "--silent",
-        "repos/#{@repository}/statuses/#{@commit}",
-        "-f", "state=#{state.to_s.downcase}",
-        "-f", "context=packager/#{@workflow}",
-        "-f", "description=#{description}",
-      ], limit: CALL_LIMIT)
-      return if result.status.success?
-      message = failure(result.output.strip.presence || "gh failed")
-      # gh exits with 4 when it is not logged in.
-      denied = result.status.normal_exit? && result.status.exit_code == 4
-      denied ||= result.output.matches?(/\(HTTP 40[134]\)/)
-      raise denied ? Packager::Error.new(message) : Unavailable.new(message)
+      @repository.gitlab? ? post_gitlab(state, description) : post_github(state, description)
     rescue ex : Command::TimedOut
       raise Unavailable.new(failure(ex.message))
     end
 
-    # Sets the status as soon as GitHub has the commit.
+    # Sets the status as soon as the host has the commit.
     #
     # Raises `Unavailable` when that takes longer than *patience*.
     def post_when_available(state : State, description : String, patience : Time::Span = PATIENCE, delay : Time::Span = 1.second) : Nil
@@ -103,6 +93,42 @@ module Packager
         stderr.puts("packager: #{ex.message}")
       end
       raise error
+    end
+
+    private def post_github(state : State, description : String) : Nil
+      result = Command.run("gh", [
+        "api", "--hostname", @repository.host, "--method", "POST", "--silent",
+        "repos/#{@repository}/statuses/#{@commit}",
+        "-f", "state=#{state.to_s.downcase}",
+        "-f", "context=packager/#{@workflow}",
+        "-f", "description=#{description}",
+      ], limit: CALL_LIMIT)
+      return if result.status.success?
+      # gh exits with 4 when it is not logged in.
+      denied = result.status.normal_exit? && result.status.exit_code == 4
+      refuse("gh", result.output, denied || result.output.matches?(/\(HTTP 40[134]\)/))
+    end
+
+    private def post_gitlab(state : State, description : String) : Nil
+      # GitLab has no state for runs that broke off.
+      name = state.error? || state.failure? ? "failed" : state.to_s.downcase
+      result = Command.run("glab", [
+        "api", "--hostname", @repository.host, "--method", "POST", "--silent",
+        "projects/#{URI.encode_path_segment(@repository.to_s)}/statuses/#{@commit}",
+        "-f", "state=#{name}",
+        "-f", "name=packager/#{@workflow}",
+        "-f", "description=#{description}",
+      ], limit: CALL_LIMIT)
+      return if result.status.success?
+      # An interrupted run leaves the status pending, and GitLab refuses to set that again.
+      return if state.pending? && result.output.includes?("Cannot transition status")
+      # A 404 may only mean that the commit is not pushed yet.
+      refuse("glab", result.output, result.output.matches?(/\bHTTP 40[13]\b/))
+    end
+
+    private def refuse(command : String, output : String, denied : Bool) : NoReturn
+      message = failure(output.strip.presence || "#{command} failed")
+      raise denied ? Packager::Error.new(message) : Unavailable.new(message)
     end
 
     # A commit must not stay pending because one call failed.

@@ -97,7 +97,7 @@ module Packager
 
       # Registers the options that a push hook accepts too.
       def register_common(options : OptionParser) : Nil
-        options.on("--status", "Set the commit status on GitHub with gh") { @status = true }
+        options.on("--status", "Set the commit status on GitHub (gh) or GitLab (glab)") { @status = true }
         options.on("-j N", "--jobs N", "Run up to N jobs at once (default: 1)") do |value|
           @jobs = value.to_i? || 0
           raise Error.new("--jobs must be a whole number of at least 1: #{value.inspect}") if @jobs < 1
@@ -150,7 +150,7 @@ module Packager
       def status_repository(project : String) : Repository?
         return unless @status
         raise Error.new("--status requires --clean or --revision, so that the status describes a commit") unless @revision
-        Repository.resolve(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub")
+        Repository.resolve(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub or gitlab.com")
       end
 
       # Yields the manifest builder and the environment changes for the steps,
@@ -574,11 +574,11 @@ module Packager
       if repository = Repository.resolve(url)
         start_report(top, repository, name, results)
       else
-        @stderr.puts("packager: no commit status, the remote is not on GitHub")
+        @stderr.puts("packager: no commit status, the remote is not on GitHub or gitlab.com")
       end
     end
 
-    # GitHub accepts a status only after the push, which waits for the hook to end.
+    # The host accepts a status only after the push, which waits for the hook to end.
     private def start_report(top : String, repository : Repository, name : String, results : Array({String, String})) : Nil
       log = Git.path(top, "packager-status.log")
       command = [@packager, "hook", "report", "--", repository.host, repository.owner, repository.name, name]

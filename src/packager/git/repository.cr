@@ -2,25 +2,32 @@ require "json"
 require "../system/command"
 
 module Packager
-  # A repository on GitHub or a GitHub Enterprise host.
+  # A repository on GitHub, a GitHub Enterprise host or gitlab.com.
+  #
+  # On GitLab the owner may be a nested group such as `group/subgroup`.
   record Repository, host : String, owner : String, name : String do
+    # Names under which the hosts serve SSH over the HTTPS port.
+    SSH_ALIASES = {
+      "ssh.github.com"    => "github.com",
+      "altssh.gitlab.com" => "gitlab.com",
+    }
+
     # Returns the repository that a git remote *url* points to, or `nil` when
-    # the URL does not have the form of a GitHub remote.
+    # the URL does not name an owner and a repository on a host.
     def self.parse(url : String) : Repository?
       match = url.match(%r{\A(?:https?|ssh|git)://(?:[^/]*@)?([^/:@]+)(?::\d+)?/(.+)\z}) ||
               url.match(%r{\A(?:[^/@:]+@)?([^/:@]+):(?!//)(.+)\z})
       return unless match
-      host = match[1].downcase
-      # GitHub serves SSH over the HTTPS port under a separate name.
-      host = "github.com" if host == "ssh.github.com"
+      host = canonical(match[1].downcase)
       parts = match[2].strip('/').rchop(".git").split('/')
-      return unless parts.size == 2 && host.matches?(/\A[a-z0-9][a-z0-9._-]*\z/)
+      return unless parts.size >= 2 && host.matches?(/\A[a-z0-9][a-z0-9._-]*\z/)
       return unless parts.all? { |part| part.matches?(/\A[A-Za-z0-9._-]+\z/) && part != "." && part != ".." }
-      new(host, parts[0], parts[1])
+      name = parts.pop
+      new(host, parts.join('/'), name)
     end
 
-    # Returns the repository on GitHub that a git remote *url* points to, or
-    # `nil` when its host is not GitHub.
+    # Returns the repository on GitHub or GitLab that a git remote *url* points
+    # to, or `nil` when its host is neither.
     #
     # Accepts host aliases of the SSH configuration, and GitHub Enterprise hosts
     # that `gh` is logged in to or that `GH_HOST` names.
@@ -28,14 +35,26 @@ module Packager
       return unless repository = parse(url)
       host = repository.host
       host = ssh_host(host) unless url.matches?(%r{\A(?:https?|git)://}i)
-      new(host, repository.owner, repository.name) if github?(host)
+      resolved = new(host, repository.owner, repository.name)
+      return resolved if resolved.gitlab?
+      # Only GitLab has nested groups.
+      resolved if !repository.owner.includes?('/') && github?(host)
+    end
+
+    # Returns whether the repository is on gitlab.com.
+    def gitlab? : Bool
+      host == "gitlab.com"
+    end
+
+    private def self.canonical(host : String) : String
+      SSH_ALIASES.fetch(host, host)
     end
 
     private def self.ssh_host(name : String) : String
       result = Command.run("ssh", ["-G", name], limit: 10.seconds)
       return name unless result.status.success?
       host = result.output.each_line.find(&.starts_with?("hostname ")).try(&.split(' ', 2)[1].strip.downcase) || name
-      host == "ssh.github.com" ? "github.com" : host
+      canonical(host)
     rescue Error
       # Without ssh the name can only be a real host.
       name
