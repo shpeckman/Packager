@@ -63,7 +63,7 @@ module Packager
           set -- --prefix "$prefix" "$@"
         fi
 
-        for tool in curl sha256sum mktemp uname sed sort; do
+        for tool in curl sha256sum tar mktemp uname sed sort; do
           command -v "$tool" >/dev/null 2>&1 || fail "required tool not found: $tool"
         done
         [ "$(uname -s)" = Linux ] || fail "$name supports only Linux"
