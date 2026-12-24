@@ -34,7 +34,7 @@ describe Packager do
       Packager::Command.run!(installer, ["--prefix", prefix])
       File.read(File.join(prefix, "assets/data.txt")).should eq("asset\n")
       File.read(File.join(prefix, "lib/example/library.txt")).should eq("dependency\n")
-      File::Info.executable?(File.join(prefix, "bin/demo")).should be_true
+      File.info(File.join(prefix, "bin/demo")).permissions.owner_execute?.should be_true
       Packager::Command.run!(File.join(prefix, "bin/demo"), [] of String).should eq("packaged\n")
     end
   end

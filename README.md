@@ -4,7 +4,7 @@ Packager builds language-neutral Linux project packages from a JSON manifest. It
 
 ## Requirements
 
-- Crystal 1.10 or newer to compile Packager
+- Crystal 1.16 or newer to compile Packager
 - GNU `tar` and `gzip` for tar archives and installers
 - Info-ZIP `zip` and `unzip` for ZIP creation and inspection
 - POSIX shell, `tail`, `tar`, and `mktemp` on installer targets

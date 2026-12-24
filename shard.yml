@@ -1,7 +1,7 @@
 name: packager
 version: 0.7.0
 
-crystal: ">= 1.10.0"
+crystal: ">= 1.16.0"
 
 dependencies:
   json-schema:
