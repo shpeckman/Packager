@@ -296,11 +296,14 @@ module Packager
         return
       end
       raise Error.new("verify requires at least one artifact") if args.empty?
+      several = args.size > 1
       failures = args.compact_map do |argument|
-        verify_artifact(File.expand_path(argument), require_checksum)
+        path = File.expand_path(argument)
+        verify_artifact(path, require_checksum)
         nil
       rescue ex : Error | IO::Error
-        ex.message
+        message = ex.message || ex.class.name
+        several ? "#{path}: #{message}" : message
       end
       raise Error.new(failures.join('\n')) unless failures.empty?
     end

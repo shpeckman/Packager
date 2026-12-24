@@ -722,6 +722,12 @@ describe Packager do
       output.should contain("valid: #{paths[1]}")
       errors.should contain("checksum sidecar not found: #{paths[0]}.sha256")
       errors.should contain("checksum sidecar not found: #{paths[2]}.sha256")
+
+      File.write(paths[0], "broken")
+      status, _, errors = run_cli(["verify", paths[0], paths[1]])
+      status.should eq(1)
+      errors.should contain("#{paths[0]}: ")
+      errors.should_not contain(paths[1])
     end
   end
 

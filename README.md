@@ -356,6 +356,8 @@ Inside a GitHub Actions job, `packager ci` also reports failures as error annota
     path: ${{ steps.package.outputs.artifacts }}
 ```
 
+`artifacts` lists only the packages. Each checksum sidecar is next to its package, at the same path plus `.sha256`; upload those too if a later job runs `packager verify --require-checksum`.
+
 Pass the tag only in jobs triggered by a tag. On branch pushes `GITHUB_REF_NAME` is the branch name, so the check would fail:
 
 ```yaml
