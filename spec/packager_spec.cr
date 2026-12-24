@@ -1255,6 +1255,21 @@ describe Packager do
     end
   end
 
+  it "groups workflow steps in GitLab CI" do
+    with_project do |root|
+      create_workflow_project(root, "test: {steps: [{run: [printf, partial]}, {run: [\"false\"]}]}")
+      status, output, errors = run_cli(["run", "test", root], {"GITLAB_CI" => "true"})
+      status.should eq(1)
+      sections = output.scan(/^\e\[0Ksection_start:\d+:(\w+)\r\e\[0K([^\n]+)\n((?:partial\n)?)\e\[0Ksection_end:\d+:(\w+)\r\e\[0K\n/m)
+      sections.map(&.[2]).should eq(["workflow test step 1/2: \"printf\" \"partial\"", "workflow test step 2/2: \"false\""])
+      sections.map(&.[3]).should eq(["partial\n", ""])
+      sections.map(&.[1]).should eq(sections.map(&.[4]))
+      sections.map(&.[1]).uniq.size.should eq(2)
+      output.should_not contain("::")
+      errors.should contain("packager: workflow test step 2/2 failed with status 1")
+    end
+  end
+
   it "keeps empty workflows out of written manifests" do
     Packager::Manifest.new("demo", "1.2.0").to_json.should_not contain("workflows")
     Packager::ManifestSchema.document["properties"]["workflows"]["additionalProperties"]["required"].should eq(["steps"])

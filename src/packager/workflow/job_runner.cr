@@ -3,7 +3,7 @@ require "../system/cancellation"
 require "../system/command"
 require "../error"
 require "./export_file"
-require "../ci/github"
+require "../ci/reporter"
 require "./job_output"
 require "../manifest/manifest"
 require "./masker"
@@ -25,12 +25,12 @@ module Packager
       masker : Masker = Masker.new([] of String),
       cache : CacheStore? = nil
 
-    @github : GitHub?
+    @reporter : Reporter?
 
-    # With *github*, steps are grouped and failures annotated for GitHub Actions.
-    def initialize(@context : Context, @job : WorkflowPlan::Job, stdout : IO, stderr : IO, github : Bool)
+    # With *reporter*, steps are grouped and failures annotated for its CI service.
+    def initialize(@context : Context, @job : WorkflowPlan::Job, stdout : IO, stderr : IO, reporter : Reporter?)
       @output = JobOutput.new(stdout, stderr, @context.masker)
-      @github = GitHub.new(@output.stdout) if github
+      @reporter = reporter.try(&.with_log(@output.stdout))
     end
 
     # Whether a step with `continue-on-error` has failed.
@@ -129,9 +129,9 @@ module Packager
     end
 
     private def announce(title : String, & : -> String?) : String?
-      if github = @github
+      if reporter = @reporter
         failure = nil
-        github.group(title) { failure = yield }
+        reporter.group(title) { failure = yield }
         failure
       else
         @output.stdout << "#{title}\n"
@@ -141,12 +141,12 @@ module Packager
 
     private def warn(message : String) : Nil
       @output.stderr << "packager: #{message}\n"
-      @github.try(&.warning(message))
+      @reporter.try(&.warning(message))
     end
 
     private def report(message : String) : Nil
       @output.stderr << "packager: #{message}\n"
-      @github.try(&.error(message))
+      @reporter.try(&.error(message))
     end
 
     # The message of the exception would quote the command without masking it.

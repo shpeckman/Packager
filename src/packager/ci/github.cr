@@ -1,17 +1,12 @@
 require "random/secure"
-require "../workflow/job_output"
+require "./reporter"
 
 module Packager
   # Reports errors and results to a GitHub Actions job.
-  class GitHub
-    # Returns a reporter inside a GitHub Actions job, otherwise `nil`.
-    #
-    # Annotations are written to *log*.
-    def self.detect(log : IO = STDERR) : GitHub?
-      new(log) if ENV["GITHUB_ACTIONS"]? == "true"
-    end
-
-    def initialize(@log : IO = STDERR)
+  class GitHub < Reporter
+    # Returns a reporter that writes its annotations and groups to *log*.
+    def with_log(log : IO) : Reporter
+      GitHub.new(log)
     end
 
     # Writes *message* as an error annotation.
@@ -41,17 +36,6 @@ module Packager
     def publish(report : Report) : Nil
       append("GITHUB_OUTPUT") { |io| write_outputs(io, report) }
       append("GITHUB_STEP_SUMMARY") { |io| write_summary(io, report) }
-    end
-
-    # GitHub recognizes commands only at the start of a line.
-    private def put_line(line : String) : Nil
-      log = @log
-      if log.is_a?(JobOutput::Stream)
-        log.put_line(line)
-      else
-        log.puts(line)
-        log.flush
-      end
     end
 
     private def append(variable : String, & : IO ->) : Nil

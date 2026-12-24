@@ -21,7 +21,7 @@ module Packager
       @manifest : Manifest,
       @stdout : IO = STDOUT,
       @stderr : IO = STDERR,
-      @github : GitHub? = nil,
+      @reporter : Reporter? = nil,
       packager : String = Process.executable_path || "packager",
       environment : Hash(String, String?) = {} of String => String?,
       cancellation : Cancellation = Cancellation.new,
@@ -150,7 +150,7 @@ module Packager
         announce("workflow #{job.label} started")
         log = JobLog.new
       end
-      runner = JobRunner.new(@context, job, log || @stdout, log || @stderr, !@github.nil?)
+      runner = JobRunner.new(@context, job, log || @stdout, log || @stderr, @reporter)
       spawn { @outcomes.send(Outcome.new(job, log, result_of(runner))) }
     end
 
@@ -180,7 +180,7 @@ module Packager
     private def report(message : String) : Nil
       write do
         @stderr.puts("packager: #{message}")
-        @github.try(&.error(message))
+        @reporter.try(&.error(message))
       end
     end
 
