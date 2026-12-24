@@ -1214,6 +1214,32 @@ describe "workflow engine" do
       end
     end
 
+    it "uninstalls only its own hook" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        hook = File.join(project, ".git/hooks/pre-push")
+        environment = fake_gh(root)
+        run_cli(["hook", "install", "test", project], environment)[0].should eq(0)
+        File.exists?(hook).should be_true
+
+        status, output, errors = run_cli(["hook", "uninstall", project], environment)
+        errors.should eq("")
+        status.should eq(0)
+        output.should contain("removed ")
+        File.exists?(hook).should be_false
+
+        status, _, errors = run_cli(["hook", "uninstall", project], environment)
+        status.should eq(1)
+        errors.should contain("there is no hook to uninstall")
+
+        File.write(hook, "#!/bin/sh\n")
+        status, _, errors = run_cli(["hook", "uninstall", project], environment)
+        status.should eq(1)
+        errors.should contain("was not installed by Packager")
+        File.read(hook).should eq("#!/bin/sh\n")
+      end
+    end
+
     it "refuses hooks shared between repositories" do
       with_project do |root|
         project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
@@ -1225,6 +1251,9 @@ describe "workflow engine" do
         status.should eq(1)
         errors.should contain("core.hooksPath in the global git configuration")
         File.exists?(shared).should be_false
+        status, _, errors = run_cli(["hook", "uninstall", project], environment)
+        status.should eq(1)
+        errors.should contain("core.hooksPath in the global git configuration")
       end
     end
 

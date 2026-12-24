@@ -16,15 +16,26 @@ module Packager
       directory = Git.locate(root)[1].presence || "."
       reject_shared_hooks!(root)
       path = File.join(Git.path(root, "hooks"), "pre-push")
-      if info = File.info?(path, follow_symlinks: false)
-        unless info.file? && File.read(path).includes?(MARKER)
-          raise Error.new("#{path} already exists; add the workflow to it or remove it first")
-        end
+      if File.info?(path, follow_symlinks: false) && !installed?(path)
+        raise Error.new("#{path} already exists; add the workflow to it or remove it first")
       end
       command = [packager, "hook", "pre-push"] + arguments + ["--", workflow, directory]
       Dir.mkdir_p(File.dirname(path))
       File.write(path, "#!/bin/sh\n#{MARKER}\nexec #{Process.quote_posix(command)} \"$@\"\n")
       File.chmod(path, 0o755)
+      path
+    end
+
+    # Removes the hook from the repository of *project* and returns its path.
+    #
+    # Raises `Error` when there is no hook or Packager did not install it.
+    def self.uninstall(project : String) : String
+      root = File.realpath(project)
+      reject_shared_hooks!(root)
+      path = File.join(Git.path(root, "hooks"), "pre-push")
+      raise Error.new("#{path} does not exist; there is no hook to uninstall") unless File.info?(path, follow_symlinks: false)
+      raise Error.new("#{path} was not installed by Packager; remove it yourself") unless installed?(path)
+      File.delete(path)
       path
     end
 
@@ -43,6 +54,11 @@ module Packager
         commits << (Git.commit?(root, id) || raise Error.new("could not read the pushed commit #{id}"))
       end
       commits.uniq!
+    end
+
+    private def self.installed?(path : String) : Bool
+      info = File.info?(path, follow_symlinks: false)
+      !info.nil? && info.file? && File.read(path).includes?(MARKER)
     end
 
     private def self.reject_shared_hooks!(root : String) : Nil
