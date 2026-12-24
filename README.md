@@ -227,7 +227,7 @@ Language-neutral packaging cannot safely infer dependencies. Set `dependencies.b
 
 ### Packaging actions
 
-`actions.pre-packaging` and `actions.post-packaging` contain ordered argument-array commands. Each command runs once per `packager build`, directly from the project root without implicit shell interpretation. Use an explicit shell command such as `["sh", "-c", "..."]` only when shell syntax is required. Interactive initialization collects executables and arguments separately, preserving spaces without quoting rules.
+`actions.pre-packaging` and `actions.post-packaging` contain ordered argument-array commands. Each command runs once per `packager build` or `packager ci`, except that `packager ci --reproducible` runs pre-packaging actions twice. Commands run directly from the project root without implicit shell interpretation. Use an explicit shell command such as `["sh", "-c", "..."]` only when shell syntax is required. Interactive initialization collects executables and arguments separately, preserving spaces without quoting rules.
 
 - Pre-packaging actions run after creating the output directory but before source collection. Generated binaries and other selected files therefore enter the package.
 - Post-packaging actions run after every selected format and SHA-256 sidecar has been written. Prefer detached signatures over modifying artifacts, which would invalidate their sidecars.
@@ -256,6 +256,12 @@ Artifacts and sidecars are staged privately and published only after every selec
 
 ## Commands
 
+Validate the manifest without building or running actions:
+
+```sh
+packager check
+```
+
 Build all manifest formats:
 
 ```sh
@@ -275,6 +281,14 @@ Use an alternate manifest:
 packager build --config packaging/release.json
 packager build --config packager.yml
 ```
+
+List the built artifacts as JSON:
+
+```sh
+packager build --json
+```
+
+The document holds `name`, `version`, and `artifacts` with `format`, `path`, `bytes`, and `sha256`. Action output and logs go to standard error.
 
 Export the manifest schema:
 
@@ -303,9 +317,53 @@ Verify archive integrity and its checksum sidecar when present:
 ```sh
 packager verify dist/my-app-1.2.0.tar.gz
 packager verify dist/my-app-1.2.0.tar.gz --require-checksum
+packager verify dist/*.tar.gz dist/*.zip dist/*.run
 ```
 
-`--require-checksum` makes a missing sidecar a verification failure for CI and release checks.
+`--require-checksum` makes a missing sidecar a verification failure for CI and release checks. With several artifacts, every one is checked and all failures are reported.
+
+## Continuous integration
+
+`packager ci` builds, checks, and only then runs post-packaging actions, so nothing is signed or uploaded from a failed check:
+
+```sh
+packager ci
+packager ci --reproducible
+packager ci --tag v1.2.0
+```
+
+It accepts every `packager build` option and runs these steps in order:
+
+1. Validate the manifest. With `--tag`, fail unless the tag is the manifest version, with or without a leading `v`. No action has run yet.
+2. Run pre-packaging actions and build every selected format.
+3. Verify every artifact and its checksum sidecar.
+4. With `--reproducible`, run pre-packaging actions and packaging again, then compare SHA-256 digests. The second build is discarded.
+5. Run post-packaging actions.
+
+A failed check exits with status 1 and leaves the artifacts in the output directory for debugging.
+
+The second build uses the same working tree. If a pre-packaging command skips work that is already done, as `make` does, the check covers packaging but not compilation. Use a clean build command to cover both.
+
+### GitHub Actions
+
+Inside a GitHub Actions job, `packager ci` also reports failures as error annotations, adds an artifact table to the job summary, and sets the step outputs `name`, `version`, and `artifacts` (one absolute path per line). With Packager installed on the runner:
+
+```yaml
+- id: package
+  run: packager ci --reproducible
+- uses: actions/upload-artifact@v4
+  with:
+    path: ${{ steps.package.outputs.artifacts }}
+```
+
+`artifacts` lists only the packages. Each checksum sidecar is next to its package, at the same path plus `.sha256`; upload those too if a later job runs `packager verify --require-checksum`.
+
+Pass the tag only in jobs triggered by a tag. On branch pushes `GITHUB_REF_NAME` is the branch name, so the check would fail:
+
+```yaml
+- if: github.ref_type == 'tag'
+  run: packager ci --tag "$GITHUB_REF_NAME"
+```
 
 ## Linux installer
 

@@ -8,11 +8,13 @@ module Packager
 
     Usage:
       packager init [PROJECT] [--name NAME] [--version VERSION] [--[no-]interactive] [--force]
-      packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT]
+      packager check [PROJECT] [--config PATH]
+      packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--json]
+      packager ci [PROJECT] [--tag TAG] [--reproducible] [BUILD OPTIONS]
       packager schema [--output PATH]
       packager skill
       packager inspect ARTIFACT [--json]
-      packager verify ARTIFACT [--require-checksum]
+      packager verify ARTIFACT... [--require-checksum]
 
     Formats:
       tar.gz  Reproducible gzip-compressed tar archive
@@ -23,6 +25,29 @@ module Packager
       -h, --help     Show this help
       -v, --version  Show packager version
     TEXT
+
+    # Options shared by the commands that build artifacts.
+    private class BuildSettings
+      getter? json = false
+      getter? help = false
+      @config : String? = nil
+      @output = "dist"
+      @formats = [] of String
+
+      def register(options : OptionParser) : Nil
+        options.on("--config PATH", "Manifest path relative to the project") { |value| @config = value }
+        options.on("--output DIR", "Output directory relative to the project") { |value| @output = value }
+        options.on("-f FORMAT", "--format FORMAT", "Build only this format; repeat or comma-separate") do |value|
+          @formats.concat(value.split(',').map(&.strip).reject(&.empty?))
+        end
+        options.on("--json", "Write machine-readable JSON to stdout and logs to stderr") { @json = true }
+        options.on("-h", "--help", "Show this help") { @help = true }
+      end
+
+      def builder(project : String, stdout : IO, stderr : IO) : Builder
+        Builder.new(project, @config, @output, @formats.empty? ? nil : @formats, stdout: stdout, stderr: stderr)
+      end
+    end
 
     def initialize(@args : Array(String), @stdout : IO = STDOUT, @stderr : IO = STDERR)
     end
@@ -38,8 +63,12 @@ module Packager
         @stdout.puts(VERSION)
       when "init"
         init(args)
+      when "check"
+        check(args)
       when "build"
         build(args)
+      when "ci"
+        ci(args)
       when "schema"
         schema(args)
       when "skill"
@@ -115,18 +144,12 @@ module Packager
       @stdout.puts("edit files and dependencies, then run `packager build #{project}`")
     end
 
-    private def build(args : Array(String)) : Nil
+    private def check(args : Array(String)) : Nil
       config : String? = nil
-      output = "dist"
-      formats = [] of String
       help = false
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT]"
+        options.banner = "Usage: packager check [PROJECT] [--config PATH]"
         options.on("--config PATH", "Manifest path relative to the project") { |value| config = value }
-        options.on("--output DIR", "Output directory relative to the project") { |value| output = value }
-        options.on("-f FORMAT", "--format FORMAT", "Build only this format; repeat or comma-separate") do |value|
-          formats.concat(value.split(',').map(&.strip).reject(&.empty?))
-        end
         options.on("-h", "--help", "Show this help") { help = true }
       end
       parser.parse(args)
@@ -134,13 +157,61 @@ module Packager
         @stdout.puts(parser)
         return
       end
-      raise Error.new("build accepts at most one project directory") if args.size > 1
-      project = args[0]? || "."
-      builder = Builder.new(project, config, output, formats.empty? ? nil : formats, stdout: @stdout, stderr: @stderr)
-      builder.build.each do |artifact|
-        @stdout.puts("built #{artifact.path} (#{artifact.bytes} bytes)")
-        @stdout.puts("sha256 #{artifact.sha256}")
+      raise Error.new("check accepts at most one project directory") if args.size > 1
+      builder = Builder.new(args[0]? || ".", config, stdout: @stdout, stderr: @stderr)
+      @stdout.puts("valid: #{builder.config_path}")
+      @stdout.puts("package: #{builder.manifest.name} #{builder.manifest.version}")
+      @stdout.puts("formats: #{builder.formats.join(", ")}")
+    end
+
+    private def build(args : Array(String)) : Nil
+      settings = BuildSettings.new
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--json]"
+        settings.register(options)
       end
+      parser.parse(args)
+      if settings.help?
+        @stdout.puts(parser)
+        return
+      end
+      raise Error.new("build accepts at most one project directory") if args.size > 1
+      builder = settings.builder(args[0]? || ".", log(settings.json?), @stderr)
+      Report.new(builder.manifest, builder.build).write(@stdout, settings.json?)
+    end
+
+    private def ci(args : Array(String)) : Nil
+      settings = BuildSettings.new
+      tag : String? = nil
+      reproducible = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager ci [PROJECT] [--tag TAG] [--reproducible] [--config PATH] [--output DIR] [--format FORMAT] [--json]"
+        options.on("--tag TAG", "Fail unless TAG is the manifest version, with or without a leading v") { |value| tag = value }
+        options.on("--reproducible", "Build twice and fail when the artifacts differ") { reproducible = true }
+        settings.register(options)
+      end
+      parser.parse(args)
+      if settings.help?
+        @stdout.puts(parser)
+        return
+      end
+      raise Error.new("ci accepts at most one project directory") if args.size > 1
+      github = GitHub.detect(@stderr)
+      begin
+        log = log(settings.json?)
+        builder = settings.builder(args[0]? || ".", log, @stderr)
+        report = Report.new(builder.manifest, CI.new(builder, tag, reproducible, log).run)
+        github.try(&.publish(report))
+        report.write(@stdout, settings.json?)
+      rescue ex : Error | IO::Error
+        github.try(&.error(ex.message || ex.class.name))
+        raise ex
+      end
+    end
+
+    # Keeps stdout free for the JSON document.
+    private def log(json : Bool) : IO
+      json ? @stderr : @stdout
     end
 
     private def schema(args : Array(String)) : Nil
@@ -215,7 +286,7 @@ module Packager
       require_checksum = false
       help = false
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager verify ARTIFACT [--require-checksum]"
+        options.banner = "Usage: packager verify ARTIFACT... [--require-checksum]"
         options.on("--require-checksum", "Fail when the SHA-256 sidecar is absent") { require_checksum = true }
         options.on("-h", "--help", "Show this help") { help = true }
       end
@@ -224,14 +295,21 @@ module Packager
         @stdout.puts(parser)
         return
       end
-      unless args.size == 1
-        raise Error.new("verify requires exactly one artifact")
+      raise Error.new("verify requires at least one artifact") if args.empty?
+      several = args.size > 1
+      failures = args.compact_map do |argument|
+        path = File.expand_path(argument)
+        verify_artifact(path, require_checksum)
+        nil
+      rescue ex : Error | IO::Error
+        message = ex.message || ex.class.name
+        several ? "#{path}: #{message}" : message
       end
-      path = File.expand_path(args[0])
-      sidecar_verified = Artifact.verify(path)
-      if require_checksum && !sidecar_verified
-        raise Error.new("checksum sidecar not found: #{path}.sha256")
-      end
+      raise Error.new(failures.join('\n')) unless failures.empty?
+    end
+
+    private def verify_artifact(path : String, require_checksum : Bool) : Nil
+      sidecar_verified = Artifact.verify(path, require_checksum)
       @stdout.puts("valid: #{path}")
       @stdout.puts("sha256: #{Checksum.file(path)}")
       @stdout.puts(sidecar_verified ? "checksum sidecar: verified" : "checksum sidecar: not present")

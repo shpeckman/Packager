@@ -29,6 +29,25 @@ module Packager
       end
     end
 
+    # Returns the validated manifest stored at *path*.
+    #
+    # Raises `Error` when the file cannot be parsed or breaks a manifest rule.
+    def self.load(path : String) : Manifest
+      document = read(path)
+      errors = ManifestSchema.validate(document)
+      unless errors.empty?
+        details = errors.first(20).map { |error| "  - #{error}" }.join('\n')
+        remaining = errors.size - 20
+        details += "\n  - ... #{remaining} more errors" if remaining > 0
+        raise Error.new("invalid manifest #{path}:\n#{details}")
+      end
+      manifest = Manifest.from_json(document.to_json)
+      manifest.validate!
+      manifest
+    rescue ex : JSON::ParseException | YAML::ParseException
+      raise Error.new("invalid manifest #{path}: #{ex.message}")
+    end
+
     # Atomically writes *manifest* in the format indicated by *path*.
     def self.write(path : String, manifest : Manifest) : Nil
       content = if yaml?(path)
