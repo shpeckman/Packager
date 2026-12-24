@@ -46,6 +46,7 @@ Important behavior:
 - The output directory is excluded automatically and cannot be the project root.
 - `entrypoint` is optional but must identify a selected executable.
 - Sources must stay inside the canonical project root. Symbolic links, including symlinked ancestors, are rejected.
+- The installer replaces existing files. For a shared prefix such as `/usr/local` or `~/.local`, do not select `README.md` or `LICENSE` in `files`; map them to `share/doc/NAME/` with `dependencies.files` and `bundle: true`.
 - Dependency mappings are optional and explicit. Do not bundle source libraries already compiled into a binary.
 
 ## Packaging actions
