@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.6.1] - 2026-12-24
+
+### Fixed
+
+- build the binary before packaging
+
 ## [0.6.0] - 2026-12-24
 
 ### Added
