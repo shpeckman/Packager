@@ -18,6 +18,18 @@ module Packager
       @log.puts("::error title=packager::#{escape(message)}")
     end
 
+    # Yields between the markers of a collapsible log group called *title*.
+    def group(title : String, & : ->) : Nil
+      @log.puts("::group::#{escape(title)}")
+      @log.flush
+      begin
+        yield
+      ensure
+        @log.puts("::endgroup::")
+        @log.flush
+      end
+    end
+
     # Appends *report* to the step outputs and the job summary.
     #
     # Sets the outputs `name`, `version` and `artifacts`, which holds one absolute path per line.

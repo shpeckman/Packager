@@ -835,4 +835,159 @@ describe Packager do
       log.to_s.should eq("::error title=packager::50%25%0D%0A::warning::x\n")
     end
   end
+
+  it "runs needed workflows once in declared order" do
+    with_project do |root|
+      create_workflow_project(root, <<-YAML)
+        base: {steps: [{run: [sh, -c, "echo base >> log"]}]}
+        lint: {needs: [base], steps: [{run: [sh, -c, "echo lint >> log"]}]}
+        test: {needs: [base], steps: [{run: [sh, -c, "echo test >> log"]}]}
+        all: {needs: [test, lint], steps: [{run: [sh, -c, "echo all >> log"]}]}
+        YAML
+      status, output, _ = run_cli(["run", "all", root])
+      status.should eq(0)
+      File.read(File.join(root, "log")).should eq("base\ntest\nlint\nall\n")
+      output.should contain("workflow base step 1/1: \"sh\"")
+    end
+  end
+
+  it "stops at the first failed workflow step" do
+    with_project do |root|
+      create_workflow_project(root, <<-YAML)
+        test:
+          steps:
+            - {name: Unit, run: [sh, -c, "exit 3"]}
+            - {run: [touch, later]}
+        release: {needs: [test], steps: [{run: [touch, released]}]}
+        YAML
+      status, _, errors = run_cli(["run", "release", root])
+      status.should eq(1)
+      errors.should contain("workflow test step 1/2 (Unit) failed with status 3: \"sh\" \"-c\" \"exit 3\"")
+      File.exists?(File.join(root, "later")).should be_false
+      File.exists?(File.join(root, "released")).should be_false
+    end
+  end
+
+  it "reports workflow steps and actions killed by a signal" do
+    with_project do |root|
+      create_workflow_project(root, %(test: {steps: [{run: [sh, -c, "kill -9 $$"]}]}))
+      status, _, errors = run_cli(["run", "test", root])
+      status.should eq(1)
+      errors.should contain("workflow test step 1/1 failed with signal KILL")
+    end
+    with_project do |root|
+      create_action_project(root, pre: "kill -9 $$")
+      status, _, errors = run_cli(["build", root])
+      status.should eq(1)
+      errors.should contain("pre-packaging action 1 failed with signal KILL")
+    end
+  end
+
+  it "applies step environment over workflow environment" do
+    with_project do |root|
+      create_workflow_project(root, <<-YAML)
+        base: {env: {MODE: base}, steps: [{run: [sh, -c, "echo $MODE"]}]}
+        test:
+          needs: [base]
+          env: {MODE: workflow, KEPT: "yes"}
+          steps:
+            - run: [sh, -c, "echo $MODE $KEPT $PACKAGER_NAME $PACKAGER_VERSION $PACKAGER_WORKFLOW $PACKAGER_PROJECT"]
+              env: {MODE: step}
+        YAML
+      _, output, _ = run_cli(["run", "test", root])
+      output.lines.should contain("base")
+      output.lines.should contain("step yes demo 1.2.0 test #{File.realpath(root)}")
+    end
+  end
+
+  it "runs workflow steps in a project directory" do
+    with_project do |root|
+      create_workflow_project(root, <<-YAML)
+        test: {steps: [{run: [mkdir, made]}, {run: [touch, here], directory: made}]}
+        missing: {steps: [{run: [touch, here], directory: absent}]}
+        YAML
+      run_cli(["run", "test", root])[0].should eq(0)
+      File.exists?(File.join(root, "made", "here")).should be_true
+      status, _, errors = run_cli(["run", "missing", root])
+      status.should eq(1)
+      errors.should contain("workflow missing step 1/1 directory not found")
+    end
+  end
+
+  it "previews and lists workflows without running them" do
+    with_project do |root|
+      create_workflow_project(root, <<-YAML)
+        test: {description: Run specs, steps: [{run: [touch, ran]}]}
+        release: {needs: [test], steps: [{run: [touch, ran], directory: sub}]}
+        YAML
+      run_cli(["run", "release", root, "--dry-run"]).should eq({0, "workflow test step 1/1: \"touch\" \"ran\"\nworkflow release step 1/1: \"touch\" \"ran\" (in sub)\n", ""})
+      run_cli(["run", "--list", root]).should eq({0, "test     Run specs\nrelease\n", ""})
+      File.exists?(File.join(root, "ran")).should be_false
+    end
+  end
+
+  it "rejects invalid workflows before running anything" do
+    step = "steps: [{run: [touch, ran]}]"
+    {
+      "a: {needs: [b], #{step}}\nb: {needs: [a], #{step}}"   => "workflow needs form a cycle: a -> b -> a",
+      "a: {needs: [b], #{step}}"                             => "workflow \"a\" needs unknown workflow \"b\"",
+      "a: {steps: []}"                                       => "steps",
+      "a: {steps: [{run: []}]}"                              => "run",
+      "a: {steps: [{run: [touch, ran], directory: ../out}]}" => "directory must not contain",
+      "a: {env: {PACKAGER_NAME: x}, #{step}}"                => "PACKAGER_",
+      "a: {steps: [{run: [touch, ran], uses: x}]}"           => "uses",
+    }.each do |workflows, message|
+      with_project do |root|
+        create_workflow_project(root, workflows)
+        {["check", root], ["run", "a", root]}.each do |args|
+          status, _, errors = run_cli(args)
+          status.should eq(1)
+          errors.should contain(message)
+        end
+        File.exists?(File.join(root, "ran")).should be_false
+      end
+    end
+  end
+
+  it "requires a known workflow name" do
+    with_project do |root|
+      create_workflow_project(root, "test: {steps: [{run: [\"true\"]}]}")
+      run_cli(["run", "nope", root])[2].should contain("unknown workflow \"nope\"")
+      run_cli(["run"])[2].should contain("run requires a workflow name")
+    end
+  end
+
+  it "runs packager steps with the running binary" do
+    with_project do |root|
+      create_workflow_project(root, "release: {steps: [{run: [packager, ci, --reproducible]}]}")
+      fake = File.join(root, "fake-packager")
+      File.write(fake, "#!/bin/sh\necho \"fake $*\"\n")
+      File.chmod(fake, 0o755)
+      output = IO::Memory.new
+      manifest = Packager::ManifestFile.load(File.join(root, "packager.yml"))
+      Packager::WorkflowRunner.new(root, manifest, output, output, packager: fake).run("release")
+      output.to_s.should contain("fake ci --reproducible\n")
+    end
+  end
+
+  it "groups workflow steps in GitHub Actions" do
+    with_project do |root|
+      create_workflow_project(root, "test: {steps: [{run: [echo, 100%]}, {run: [\"false\"]}]}")
+      status, output, _ = run_cli(["run", "test", root], {"GITHUB_ACTIONS" => "true"})
+      status.should eq(1)
+      output.lines.should eq([
+        "::group::workflow test step 1/2: \"echo\" \"100%25\"",
+        "100%",
+        "::endgroup::",
+        "::group::workflow test step 2/2: \"false\"",
+        "::endgroup::",
+        "::error title=packager::workflow test step 2/2 failed with status 1: \"false\"",
+      ])
+    end
+  end
+
+  it "keeps empty workflows out of written manifests" do
+    Packager::Manifest.new("demo", "1.2.0").to_json.should_not contain("workflows")
+    Packager::ManifestSchema.document["properties"]["workflows"]["additionalProperties"]["required"].should eq(["steps"])
+  end
 end
