@@ -25,11 +25,15 @@ private def publish(root : String, tag : String = "v1.2.3", latest : String = "h
   write_tool(root, "curl", <<-SH)
     output=
     head=
+    location=
+    format=
     while [ $# -gt 0 ]; do
       case $1 in
         --output) output=$2; shift ;;
         --head) head=yes ;;
-        --proto|--write-out) shift ;;
+        --location) location=yes ;;
+        --write-out) format=$2; shift ;;
+        --proto) shift ;;
         -*) ;;
         *) url=$1 ;;
       esac
@@ -37,7 +41,8 @@ private def publish(root : String, tag : String = "v1.2.3", latest : String = "h
     done
     printf '%s\\n' "$url" >> '#{root}/requests'
     if [ -n "$head" ]; then
-      printf '%s' '#{latest}'
+      # Like curl, name the final URL only when asked to follow and print it.
+      [ "$location $format" = 'yes %{url_effective}' ] && printf '%s' '#{latest}'
       exit 0
     fi
     [ -f '#{assets}'/"${url##*/}" ] || exit 22
@@ -110,6 +115,18 @@ describe "install.sh" do
       success.should be_false
       output.should contain("archive checksum verification failed")
       File.read(installed).should eq("old\n")
+    end
+  end
+
+  it "does not install into a directory in the place of the program" do
+    with_project do |root|
+      publish(root)
+      directory = File.join(root, "home/.local/bin/packager")
+      Dir.mkdir_p(directory)
+      success, output = install(root)
+      success.should be_false
+      output.should contain("a directory is in the place of the program: #{directory}")
+      Dir.children(directory).should be_empty
     end
   end
 

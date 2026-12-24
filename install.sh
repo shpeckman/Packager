@@ -79,7 +79,8 @@ $missing"
   fi
   "$binary" --version >/dev/null 2>&1 || fail "downloaded binary cannot run on this host"
 
-  install -d "$bindir"
+  [ ! -d "$bindir/packager" ] || fail "a directory is in the place of the program: $bindir/packager"
+install -d "$bindir"
   staging="$bindir/.packager.tmp.$$"
   install -m 0755 "$binary" "$staging"
   mv -f "$staging" "$bindir/packager"
