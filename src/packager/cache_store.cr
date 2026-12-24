@@ -17,7 +17,7 @@ module Packager
   #
   # :nodoc:
   class CacheStore
-    # Raised when an entry exists but could not be copied into the project.
+    # Raised when an entry exists but is incomplete.
     class Damaged < Error
     end
 
@@ -53,8 +53,21 @@ module Packager
       end
     end
 
-    # *project* is the directory of the project inside a clean checkout.
-    def initialize(@project : String, @stderr : IO)
+    # Yields while no other run uses the cache, or does nothing if one does.
+    def self.reserve(root : String, & : ->) : Nil
+      File.open(File.join(root, LOCK), "a", 0o600) do |file|
+        begin
+          file.flock_exclusive(blocking: false)
+        rescue IO::Error
+          return
+        end
+        yield
+      end
+    end
+
+    # *project* is the directory of the project inside a clean checkout, and
+    # *manifest* the path of its manifest from there.
+    def initialize(@project : String, @manifest : String, @stderr : IO)
     end
 
     # Returns the entry for the current contents of the key files.
@@ -62,7 +75,7 @@ module Packager
     # Raises `Error` when the project does not fit the declaration in *cache*.
     def entry(workflow : String, leg : Matrix::Leg, cache : Workflow::Cache) : Entry
       cache.directories.each { |directory| reject_committed!(directory) }
-      group = digest([FORMAT] + identity + [workflow] + leg.to_a.sort.flat_map(&.to_a))[0, 16]
+      group = digest([FORMAT] + identity + [@manifest, workflow] + leg.to_a.sort.flat_map(&.to_a))[0, 16]
       parts = [group, machine, cache.directories.size.to_s] + cache.directories
       cache.key.each { |path| parts << path << checksum(path) }
       Entry.new(@project, "#{group}-#{digest(parts)}", cache.directories, @stderr)
@@ -100,55 +113,66 @@ module Packager
 
     # The stored directories for one key.
     class Entry
-      @replace = false
-
       def initialize(@project : String, @name : String, @directories : Array(String), @stderr : IO)
+      end
+
+      # Returns a directory that is in the place of a cached one already.
+      def occupied : String?
+        @directories.find { |directory| File.info?(locate(directory), follow_symlinks: false) }
       end
 
       # Copies the stored directories into the project and returns whether there were any.
       #
-      # Keeps directories that exist already. Raises `Damaged` when copying
-      # failed; the project is then as before and `#save` replaces the entry.
+      # The project is as before when this raises. `Damaged` means that the
+      # entry is incomplete; it is deleted then unless another run uses the cache.
       def restore(cancellation : Cancellation) : Bool
         root = CacheStore.root
-        CacheStore.share(root) do
-          stored = File.join(root, @name)
-          next false unless Dir.exists?(stored)
-          targets = @directories.map_with_index { |directory, index| {File.join(stored, index.to_s), locate(directory)} }
-          targets.reject! { |_, target| File.info?(target, follow_symlinks: false) }
-          # Tells `#prune` that the entry is in use.
+        stored = File.join(root, @name)
+        complete = CacheStore.share(root) do
+          return false unless Dir.exists?(stored)
+          next false unless complete?(stored)
+          copy_all(stored, cancellation)
+          # Tells `#prune` that the entry is still useful.
           File.utime(Time.utc, Time.utc, stored)
-          copy_all(targets, cancellation)
           true
         end
+        return true if complete
+        # Others may be reading the entry, so the shared lock is not enough.
+        CacheStore.reserve(root) { discard(root, @name) if Dir.exists?(stored) && !complete?(stored) }
+        raise Damaged.new("the stored directories are incomplete")
+      end
+
+      private def complete?(stored : String) : Bool
+        @directories.each_index.all? { |index| Dir.exists?(File.join(stored, index.to_s)) }
       end
 
       # Stores the directories of the project and returns whether the entry is new.
       def save(cancellation : Cancellation) : Bool
         root = CacheStore.root
         saved = CacheStore.share(root) { store(root, cancellation) }
-        prune(root) if saved
+        prune if saved
         saved
       end
 
-      private def copy_all(targets : Array({String, String}), cancellation : Cancellation) : Nil
-        targets.each do |source, target|
+      private def copy_all(stored : String, cancellation : Cancellation) : Nil
+        created = [] of String
+        @directories.each_with_index do |directory, index|
+          target = locate(directory)
           Dir.mkdir_p(File.dirname(target))
-          copy(source, target)
-          cancellation.check!
+          Dir.mkdir(target)
+          created << target
+          copy(File.join(stored, index.to_s), target, cancellation)
         end
       rescue ex : Interrupted
         raise ex
       rescue ex : Error | IO::Error
-        targets.each { |_, target| TemporaryDirectory.remove(target, @stderr) }
-        cancellation.check!
-        @replace = true
-        raise Damaged.new("could not restore the directories: #{ex.message}")
+        created.try(&.each { |target| TemporaryDirectory.remove(target, @stderr) })
+        raise Error.new("could not restore the directories: #{ex.message}")
       end
 
       private def store(root : String, cancellation : Cancellation) : Bool
         stored = File.join(root, @name)
-        return false if Dir.exists?(stored) && !@replace
+        return false if Dir.exists?(stored)
         sources = @directories.map do |directory|
           source = locate(directory)
           next source if File.info?(source, follow_symlinks: false).try(&.type.directory?)
@@ -158,18 +182,18 @@ module Packager
         Dir.mkdir(staging, 0o700)
         begin
           sources.each_with_index do |source, index|
-            copy(source, File.join(staging, index.to_s))
-            cancellation.check!
+            target = File.join(staging, index.to_s)
+            Dir.mkdir(target)
+            copy(source, target, cancellation)
           end
-          publish(staging, stored, root)
+          publish(staging, stored)
         ensure
           TemporaryDirectory.remove(staging, @stderr) if Dir.exists?(staging)
         end
       end
 
       # Another run may have stored the same key in the meantime; its entry stays.
-      private def publish(staging : String, stored : String, root : String) : Bool
-        File.rename(stored, staging_path(root)) if @replace && Dir.exists?(stored)
+      private def publish(staging : String, stored : String) : Bool
         File.rename(staging, stored)
         true
       rescue ex : File::Error
@@ -179,22 +203,20 @@ module Packager
 
       # Deletes what interrupted runs left behind and entries that are no longer
       # needed, unless another run is using the cache.
-      private def prune(root : String) : Nil
-        File.open(File.join(root, LOCK), "a", 0o600) do |file|
-          begin
-            file.flock_exclusive(blocking: false)
-          rescue IO::Error
-            return
-          end
+      def prune : Nil
+        root = CacheStore.root
+        CacheStore.reserve(root) do
           names = Dir.children(root)
           names.each { |name| TemporaryDirectory.remove(File.join(root, name), @stderr) if name.starts_with?(STAGING) }
-          outdated(root, names).each do |name|
-            # Renamed first, so that an interrupted removal leaves no incomplete entry.
-            discarded = staging_path(root)
-            File.rename(File.join(root, name), discarded)
-            TemporaryDirectory.remove(discarded, @stderr)
-          end
+          outdated(root, names).each { |name| discard(root, name) }
         end
+      end
+
+      # Renames the entry first, so that an interrupted removal leaves no incomplete one.
+      private def discard(root : String, name : String) : Nil
+        discarded = staging_path(root)
+        File.rename(File.join(root, name), discarded)
+        TemporaryDirectory.remove(discarded, @stderr)
       end
 
       private def outdated(root : String, names : Array(String)) : Array(String)
@@ -211,10 +233,15 @@ module Packager
         end
       end
 
+      # Copies the contents and attributes of one directory to another.
+      #
       # Keeps modification times: files that look newer than the sources of the
       # checkout would keep `make` from building them again.
-      private def copy(source : String, target : String) : Nil
-        result = Command.run("cp", ["-a", "--", source, target])
+      private def copy(source : String, target : String, cancellation : Cancellation) : Nil
+        result = Command.run("cp", ["-aT", "--", source, target], cancellation: cancellation)
+        # Ctrl-C also ends `cp`; the pause lets Packager notice the signal itself.
+        sleep(1.millisecond)
+        cancellation.check!
         return unless failure = Command.failure(result.status)
         raise Error.new("cp failed with #{failure}: #{result.output.strip}")
       end

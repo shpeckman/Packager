@@ -33,6 +33,9 @@ module Packager
       @github = GitHub.new(@output.stdout) if github
     end
 
+    # Whether a step with `continue-on-error` has failed.
+    @tolerated = false
+
     # Runs the steps and returns the first failure that fails the job.
     #
     # Later failures and tolerated ones are only reported.
@@ -53,11 +56,18 @@ module Packager
       @output.close
     end
 
-    # Returns *entry* if the results of the job can be saved to it.
+    # Returns *entry* if the results of the job should be saved to it.
     private def restore(entry : CacheStore::Entry) : CacheStore::Entry?
-      found = entry.restore(@context.cancellation)
-      log_cache(found ? "restored" : "nothing stored for this key yet")
-      entry
+      if directory = entry.occupied
+        # Another job made it, so it is neither incomplete nor the result of this one.
+        return log_cache("not used, because #{directory} exists already")
+      end
+      unless entry.restore(@context.cancellation)
+        log_cache("nothing stored for this key yet")
+        return entry
+      end
+      log_cache("restored")
+      entry.prune
     rescue ex : Interrupted
       raise ex
     rescue ex : Error | IO::Error
@@ -66,6 +76,8 @@ module Packager
     end
 
     private def save(entry : CacheStore::Entry) : Nil
+      # The failed step may have left a directory incomplete.
+      return log_cache("not stored, because a step failed") if @tolerated
       log_cache("stored") if entry.save(@context.cancellation)
     rescue ex : Interrupted
       raise ex
@@ -99,6 +111,7 @@ module Packager
         next unless message
         message = mask(message)
         if step.continue_on_error?
+          @tolerated = true
           warn("#{message} (continuing)")
         elsif failure
           report(message)

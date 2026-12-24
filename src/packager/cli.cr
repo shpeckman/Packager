@@ -161,7 +161,8 @@ module Packager
           config = committed_config(project)
           CleanCheckout.open(project, revision) do |checkout|
             builder = Builder.new(checkout.project, config, stdout: stdout, stderr: stderr)
-            yield builder, Git.environment, checkout.commit, CacheStore.new(checkout.project, stderr)
+            manifest = Path[builder.config_path].relative_to(builder.root).to_s
+            yield builder, Git.environment, checkout.commit, CacheStore.new(checkout.project, manifest, stderr)
           end
         else
           yield Builder.new(project, @config, stdout: stdout, stderr: stderr), {} of String => String?, nil, nil

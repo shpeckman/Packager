@@ -5,7 +5,7 @@ private CACHED_WORKFLOW = <<-'YAML'
   test:
     cache: {directories: [lib], key: [lock]}
     steps:
-      - run: [sh, -c, 'if test -e lib/made; then echo "hit $(cat lib/made)"; else mkdir lib; echo built > lib/made; echo miss; fi >> "$RECORD"']
+      - run: [sh, -c, 'if test -e lib/made; then echo "hit $(cat lib/made)"; else mkdir lib && echo built > lib/made && echo miss; fi >> "$RECORD"']
   YAML
 
 # Yields a committed project whose key file is `lock`, and a scratch directory with its cache and record.
@@ -52,6 +52,15 @@ private def add_entry(root : String, name : String, age : Time::Span) : String
   time = Time.utc - age
   File.utime(time, time, path)
   name
+end
+
+# Runs the block with a program *name* in front of the PATH that runs *script*.
+private def with_tool(root : String, name : String, script : String, &)
+  tools = File.join(root, "tools")
+  Dir.mkdir_p(tools)
+  File.write(File.join(tools, name), "#!/bin/sh\n#{script}\n")
+  File.chmod(File.join(tools, name), 0o755)
+  with_environment({"PATH" => "#{tools}:#{ENV["PATH"]}"}) { yield }
 end
 
 describe "workflow cache" do
@@ -157,7 +166,7 @@ describe "workflow cache" do
       errors = IO::Memory.new
       runner = Packager::WorkflowRunner.new(
         project, Packager::Builder.new(project).manifest, IO::Memory.new, errors,
-        cancellation: cancellation, cache: Packager::CacheStore.new(project, errors)
+        cancellation: cancellation, cache: Packager::CacheStore.new(project, "packager.yml", errors)
       )
       expect_raises(Packager::Interrupted) { runner.run("test") }
       stored(root).should be_empty
@@ -230,6 +239,167 @@ describe "workflow cache" do
       3.times { run_clean(project)[0].should eq(0) }
       recorded(root).should eq(["miss", "miss", "hit built", "hit built"])
       stored(root).size.should eq(1)
+    end
+  end
+
+  it "leaves an incomplete entry alone while another run uses the cache" do
+    with_cached_project do |project, root|
+      run_clean(project)
+      entry = File.join(root, "cache/packager/workflows", stored(root).first)
+      FileUtils.rm_rf(File.join(entry, "0"))
+      Packager::CacheStore.share(Packager::CacheStore.root) do
+        status, _, errors = run_clean(project)
+        status.should eq(0)
+        errors.should contain("the stored directories are incomplete")
+      end
+      Dir.children(entry).should be_empty
+      stored(root).size.should eq(1)
+    end
+  end
+
+  it "keeps a complete entry that could not be copied into the checkout" do
+    with_cached_project do |project, root|
+      run_clean(project)
+      entry = File.join(root, "cache/packager/workflows", stored(root).first)
+      before = File.info(entry)
+      cp = Process.find_executable("cp")
+      with_tool(root, "cp", %[case "$*" in *staging-*) exec #{cp} "$@" ;; esac; echo partial > "$4/partial"; echo no space >&2; exit 1]) do
+        status, output, errors = run_clean(project)
+        status.should eq(0)
+        output.should_not contain("cache: stored")
+        errors.should contain("could not restore the directories: cp failed with status 1: no space")
+      end
+      File.info(entry).same_file?(before).should be_true
+      run_clean(project)[0].should eq(0)
+      # The step of the second run fails if the partial copy is still there.
+      recorded(root).should eq(["miss", "miss", "hit built"])
+    end
+  end
+
+  it "stores nothing after a tolerated failure" do
+    {"exit 1", "exec sleep 20"}.each do |ending|
+      with_cached_project(<<-YAML) do |project, root|
+        test:
+          cache: {directories: [lib], key: [lock]}
+          steps:
+            - run: [sh, -c, 'mkdir lib; echo half > lib/partial; #{ending}']
+              timeout: 1
+              continue-on-error: true
+            - run: ["true"]
+        YAML
+        status, output, _ = run_clean(project)
+        status.should eq(0)
+        output.should contain("cache: not stored, because a step failed")
+        stored(root).should be_empty
+      end
+    end
+  end
+
+  it "does not mix stored directories with those of the same run" do
+    with_cached_project(<<-'YAML') do |project, root|
+      deps:
+        steps:
+          - run: [sh, -c, 'mkdir lib; echo new > lib/made']
+      test:
+        needs: [deps]
+        cache: {directories: [bin, lib], key: [lock]}
+        steps:
+          - run: [sh, -c, 'test ! -e bin; mkdir bin; cat lib/made >> "$RECORD"']
+      YAML
+      2.times do
+        status, output, _ = run_clean(project)
+        status.should eq(0)
+        output.should contain("cache: not used, because lib exists already")
+      end
+      stored(root).should be_empty
+      recorded(root).should eq(["new", "new"])
+    end
+  end
+
+  it "keeps the mode and time of the directories themselves" do
+    with_cached_project(<<-'YAML') do |project, root|
+      test:
+        cache: {directories: [lib], key: [lock]}
+        steps:
+          - run: [sh, -c, 'test -e lib || { mkdir -p lib/sub; chmod 500 lib/sub; touch -d @1000 lib/sub lib; chmod 750 lib; }; stat -c "%a %Y" lib lib/sub >> "$RECORD"']
+      YAML
+      2.times { run_clean(project)[0].should eq(0) }
+      recorded(root).should eq(["750 1000", "500 1000"] * 2)
+    end
+  end
+
+  it "has separate entries for everything that a run depends on" do
+    base = %(cache: {directories: [lib], key: [lock]}, steps: [{run: [mkdir, lib, other]}])
+    {
+      "matrix"      => %(test: {matrix: {n: ["2"]}, #{base}}),
+      "directories" => %(test: {matrix: {n: ["1"]}, #{base.sub("[lib]", "[other]")}}),
+      "key path"    => %(test: {matrix: {n: ["1"]}, #{base.sub("[lock]", "[same]")}}),
+    }.each do |change, workflows|
+      with_cached_project(%(test: {matrix: {n: ["1"]}, #{base}})) do |project, root|
+        File.write(File.join(project, "same"), "1\n")
+        commit_all(project)
+        run_clean(project)[0].should eq(0)
+        create_workflow_project(project, workflows)
+        commit_all(project)
+        run_clean(project)[0].should eq(0)
+        {change, stored(root).size}.should eq({change, 2})
+      end
+    end
+    with_cached_project(%(test: {#{base}}\nother: {#{base}})) do |project, root|
+      run_clean(project)[0].should eq(0)
+      run_cli(["run", "other", project, "--clean"])[0].should eq(0)
+      stored(root).size.should eq(2)
+      FileUtils.cp(File.join(project, "packager.yml"), File.join(project, "second.yml"))
+      commit_all(project)
+      run_clean(project, "--config", "second.yml")[0].should eq(0)
+      stored(root).size.should eq(3)
+      with_tool(root, "uname", "echo another") { run_clean(project)[0].should eq(0) }
+      stored(root).size.should eq(4)
+      nested = File.join(project, "nested")
+      Dir.mkdir(nested)
+      {"packager.yml", "README.md", "lock"}.each do |name|
+        FileUtils.cp(File.join(project, name), nested) if File.exists?(File.join(project, name))
+      end
+      commit_all(project)
+      status, _, errors = run_clean(nested)
+      errors.should eq("")
+      status.should eq(0)
+      stored(root).size.should eq(5)
+    end
+  end
+
+  it "stops copying when the run is interrupted" do
+    with_cached_project(%(test: {cache: {directories: [lib], key: [lock]}, steps: [{run: [mkdir, lib]}]})) do |project, root|
+      cancellation = Packager::Cancellation.new
+      spawn do
+        while recorded(root).empty?
+          sleep 20.milliseconds
+        end
+        cancellation.cancel(Signal::TERM)
+      end
+      errors = IO::Memory.new
+      with_tool(root, "cp", %(echo started > "$RECORD"; exec sleep 30)) do
+        runner = Packager::WorkflowRunner.new(
+          project, Packager::Builder.new(project).manifest, IO::Memory.new, errors,
+          cancellation: cancellation, cache: Packager::CacheStore.new(project, "packager.yml", errors)
+        )
+        elapsed = Time.measure { expect_raises(Packager::Interrupted) { runner.run("test") } }
+        elapsed.should be < 10.seconds
+      end
+      stored(root).should be_empty
+    end
+  end
+
+  it "removes unused entries after a hit and keeps the used one" do
+    with_cached_project do |project, root|
+      run_clean(project)
+      used = stored(root).first
+      add_entry(root, used, 31.days)
+      add_entry(root, "#{"0" * 16}-#{"4" * 64}", 31.days)
+      add_entry(root, "staging-abandoned", 1.minute)
+      run_clean(project)[0].should eq(0)
+      recorded(root).should eq(["miss", "hit built"])
+      stored(root).should eq([used])
     end
   end
 
