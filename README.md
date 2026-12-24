@@ -640,4 +640,7 @@ Before modifying files, the installer verifies the embedded archive and scans ev
 
 ```sh
 crystal spec
+packager run test --clean
 ```
+
+The workflow `test` in `packager.json` checks the formatting and runs `make test`, with `--clean` in a temporary checkout of the last commit.

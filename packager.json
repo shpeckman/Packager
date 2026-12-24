@@ -36,6 +36,21 @@
       }
     ]
   },
+  "workflows": {
+    "test": {
+      "description": "Check the formatting and run the specs",
+      "steps": [
+        {
+          "name": "format",
+          "run": ["crystal", "tool", "format", "--check", "src", "spec"]
+        },
+        {
+          "name": "specs",
+          "run": ["make", "test"]
+        }
+      ]
+    }
+  },
   "installer": {
     "prefix": "/usr/local"
   }
