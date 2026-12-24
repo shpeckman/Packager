@@ -68,6 +68,7 @@ module Packager
       matrix["propertyNames"] = JSON.parse({pattern: "^[A-Za-z_][A-Za-z0-9_-]*$"}.to_json)
       matrix["additionalProperties"].as_h["minItems"] = JSON::Any.new(1_i64)
       matrix["additionalProperties"].as_h["uniqueItems"] = JSON::Any.new(true)
+      constrain_cache(workflow["properties"]["cache"])
       steps = workflow["properties"]["steps"].as_h
       steps["minItems"] = JSON::Any.new(1_i64)
       step = steps["items"].as_h
@@ -76,6 +77,17 @@ module Packager
       constrain_command(step["properties"]["run"])
       constrain_environment(step["properties"]["env"])
       step["properties"]["timeout"].as_h["minimum"] = JSON::Any.new(1_i64)
+    end
+
+    private def self.constrain_cache(schema : JSON::Any) : Nil
+      # The field is optional, so the generator also allows null.
+      cache = schema["anyOf"].as_a.find! { |option| option["properties"]? }.as_h
+      cache["additionalProperties"] = JSON::Any.new(false)
+      {"directories", "key"}.each do |name|
+        paths = cache["properties"][name]
+        constrain_patterns(paths, min_items: true)
+        paths.as_h["uniqueItems"] = JSON::Any.new(true)
+      end
     end
 
     private def self.constrain_environment(schema : JSON::Any) : Nil

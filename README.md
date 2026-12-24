@@ -327,7 +327,33 @@ workflows:
 
 `--clean` runs the workflow in a temporary checkout of the last commit, so uncommitted, untracked, and ignored files cannot hide a problem. `--revision REV` does the same for another commit. The manifest comes from that commit too.
 
-The checkout is removed afterwards **with everything written to it**, including `dist/`. Write results that must survive to an absolute path outside the project. Submodules are not checked out. `--config` must name a file inside the repository.
+The checkout is removed afterwards **with everything written to it**, including `dist/`. Only [cached directories](#caching) are kept for later runs. Write results that must survive to an absolute path outside the project. Submodules are not checked out. `--config` must name a file inside the repository.
+
+#### Caching
+
+A clean checkout starts without installed dependencies. `cache` keeps directories between clean runs:
+
+```yaml
+workflows:
+  test:
+    cache:
+      directories: [lib]
+      key: [shard.lock]
+    steps:
+      - run: [shards, install]
+      - run: [crystal, spec]
+```
+
+`directories` are stored after the workflow passes and restored before its first step as long as the contents of the `key` files stay the same. Both lists name paths relative to the project root, without wildcards.
+
+- Only runs with `--clean` or `--revision` use the cache, and push hooks and timers that run this way. Other runs neither read nor write it.
+- Each workflow and matrix combination has its own entry. An entry never changes: with the same key files, later runs restore the same contents.
+- Upgrading a compiler or a system library does not change the key. Add a file that names the version to `key`, or delete the cache.
+- The checkout has a different path in every run, so absolute paths inside cached files are out of date.
+- A key file that does not exist, or a directory that contains committed files, fails the workflow before its first step. Problems with the cache itself are only warnings.
+- Cached files are not encrypted. Do not cache secrets.
+
+The cache is in `$XDG_CACHE_HOME/packager/workflows`, by default `~/.cache/packager/workflows`. Entries unused for 30 days are removed, as are all but the three most recently used of each workflow and matrix combination. The directory is safe to delete while no workflow is running.
 
 #### Matrix
 

@@ -150,16 +150,18 @@ module Packager
         Repository.resolve(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub")
       end
 
-      # Yields the manifest builder, the environment changes for the steps and
-      # the commit in the checkout, or `nil` when the project is used as it is.
-      def open(project : String, stdout : IO, stderr : IO, & : Builder, Hash(String, String?), String? ->) : Nil
+      # Yields the manifest builder and the environment changes for the steps,
+      # then the commit in the checkout and the cache for it, which are both
+      # `nil` when the project is used as it is.
+      def open(project : String, stdout : IO, stderr : IO, & : Builder, Hash(String, String?), String?, CacheStore? ->) : Nil
         if revision = @revision
           config = committed_config(project)
           CleanCheckout.open(project, revision) do |checkout|
-            yield Builder.new(checkout.project, config, stdout: stdout, stderr: stderr), Git.environment, checkout.commit
+            builder = Builder.new(checkout.project, config, stdout: stdout, stderr: stderr)
+            yield builder, Git.environment, checkout.commit, CacheStore.new(checkout.project, stderr)
           end
         else
-          yield Builder.new(project, @config, stdout: stdout, stderr: stderr), {} of String => String?, nil
+          yield Builder.new(project, @config, stdout: stdout, stderr: stderr), {} of String => String?, nil, nil
         end
       end
     end
@@ -362,11 +364,11 @@ module Packager
         end
         repository = settings.status_repository(project)
         Cancellation.trap do |cancellation|
-          settings.open(project, @stdout, @stderr) do |builder, environment, commit|
+          settings.open(project, @stdout, @stderr) do |builder, environment, commit, cache|
             if name
               runner = WorkflowRunner.new(
                 builder.root, builder.manifest, @stdout, @stderr, github, @packager,
-                environment: environment, cancellation: cancellation, parallel: settings.jobs
+                environment: environment, cancellation: cancellation, parallel: settings.jobs, cache: cache
               )
               if settings.dry_run?
                 runner.preview(name)
@@ -543,10 +545,10 @@ module Packager
           settings.revision = commit
           elapsed = Time.measure do
             # Standard output belongs to git push.
-            settings.open(project, @stderr, @stderr) do |builder, environment|
+            settings.open(project, @stderr, @stderr) do |builder, environment, _, cache|
               WorkflowRunner.new(
                 builder.root, builder.manifest, @stderr, @stderr, nil, @packager,
-                environment: environment, cancellation: cancellation, parallel: settings.jobs
+                environment: environment, cancellation: cancellation, parallel: settings.jobs, cache: cache
               ).run(name)
             end
           end

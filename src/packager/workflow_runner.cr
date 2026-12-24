@@ -26,9 +26,10 @@ module Packager
       environment : Hash(String, String?) = {} of String => String?,
       cancellation : Cancellation = Cancellation.new,
       @parallel : Int32 = 1,
+      cache : CacheStore? = nil,
     )
       raise Error.new("the number of parallel jobs must be at least 1") if @parallel < 1
-      @context = JobRunner::Context.new(@root, @manifest, packager, environment, cancellation)
+      @context = JobRunner::Context.new(@root, @manifest, packager, environment, cancellation, cache: cache)
       @outcomes = Channel(Outcome).new
       @output_error = nil.as(IO::Error?)
     end

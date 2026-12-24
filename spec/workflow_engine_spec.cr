@@ -1,27 +1,5 @@
 require "./spec_helper"
 
-# Runs git in *root* without the user's configuration, hooks or signing.
-private def git(root : String, *arguments : String) : String
-  output = IO::Memory.new
-  errors = IO::Memory.new
-  identity = ["-c", "user.name=Spec", "-c", "user.email=spec@example.invalid"]
-  status = Process.run(
-    "git", identity + arguments.to_a,
-    chdir: root,
-    env: {"GIT_CONFIG_GLOBAL" => "/dev/null", "GIT_CONFIG_SYSTEM" => "/dev/null"},
-    output: output, error: errors
-  )
-  raise "git #{arguments.join(' ')}: #{errors}" unless status.success?
-  output.to_s.strip
-end
-
-private def commit_all(root : String) : String
-  git(root, "init", "--quiet") unless Dir.exists?(File.join(root, ".git"))
-  git(root, "add", "--all")
-  git(root, "commit", "--quiet", "--message", "snapshot")
-  git(root, "rev-parse", "HEAD")
-end
-
 private def alive?(pid : Int64) : Bool
   stat = File.read("/proc/#{pid}/stat")
   # The state follows the parenthesized program name; a zombie is already dead.

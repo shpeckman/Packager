@@ -1,3 +1,4 @@
+require "./cache_store"
 require "./cancellation"
 require "./command"
 require "./error"
@@ -21,7 +22,8 @@ module Packager
       packager : String,
       environment : Hash(String, String?),
       cancellation : Cancellation,
-      masker : Masker = Masker.new([] of String)
+      masker : Masker = Masker.new([] of String),
+      cache : CacheStore? = nil
 
     @github : GitHub?
 
@@ -35,9 +37,51 @@ module Packager
     #
     # Later failures and tolerated ones are only reported.
     def run : String?
-      ExportFile.open(@output.stderr) { |exports| run_steps(exports) }
+      if (store = @context.cache) && (cache = @job.workflow.cache)
+        begin
+          entry = store.entry(@job.name, @job.leg, cache)
+        rescue ex : Error
+          return mask("workflow #{@job.label} cache: #{ex.message}")
+        end
+        entry = restore(entry)
+      end
+      failure = ExportFile.open(@output.stderr) { |exports| run_steps(exports) }
+      return failure if failure
+      save(entry) if entry
+      output_failure
     ensure
       @output.close
+    end
+
+    # Returns *entry* if the results of the job can be saved to it.
+    private def restore(entry : CacheStore::Entry) : CacheStore::Entry?
+      found = entry.restore(@context.cancellation)
+      log_cache(found ? "restored" : "nothing stored for this key yet")
+      entry
+    rescue ex : Interrupted
+      raise ex
+    rescue ex : Error | IO::Error
+      warn_cache(ex)
+      entry if ex.is_a?(CacheStore::Damaged)
+    end
+
+    private def save(entry : CacheStore::Entry) : Nil
+      log_cache("stored") if entry.save(@context.cancellation)
+    rescue ex : Interrupted
+      raise ex
+    rescue ex : Error | IO::Error
+      # An interrupt from the terminal also ends the copying command.
+      @context.cancellation.check!
+      warn_cache(ex)
+    end
+
+    private def log_cache(state : String) : Nil
+      @output.stdout << mask("workflow #{@job.label} cache: #{state}") << '\n'
+    end
+
+    # A cache only saves time, so its problems do not fail the job.
+    private def warn_cache(error : Exception) : Nil
+      warn(mask("workflow #{@job.label} cache: #{error.message}"))
     end
 
     private def run_steps(exports : ExportFile) : String?
