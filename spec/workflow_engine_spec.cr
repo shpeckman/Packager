@@ -68,6 +68,26 @@ private def eventually(limit = 5.seconds, & : -> Bool) : Bool
   false
 end
 
+# Returns the process ID that a step wrote to *path*.
+private def step_pid(path : String) : Int64
+  written = eventually(20.seconds) { File.exists?(path) && File.read(path).ends_with?('\n') }
+  fail "no step wrote #{path}" unless written
+  File.read(path).to_i64
+end
+
+# Waits for *process*, and kills it when it does not end in time.
+private def finish(process : Process, limit = 20.seconds) : Process::Status
+  finished = Channel(Process::Status).new(1)
+  spawn { finished.send(process.wait) }
+  select
+  when status = finished.receive
+    status
+  when timeout(limit)
+    process.signal(Signal::KILL)
+    fail "the process did not end within #{limit}"
+  end
+end
+
 describe "workflow engine" do
   describe "step conditions" do
     it "runs failure and always steps after a failure and keeps the first error" do
@@ -286,6 +306,137 @@ describe "workflow engine" do
         error.exit_status.should eq(143)
         alive?(File.read(pid_file).to_i64).should be_false
         File.exists?(File.join(root, "after")).should be_false
+      end
+    end
+  end
+
+  # These run the real program, because signals reach a whole process.
+  describe "signals" do
+    directory = ""
+    program = ""
+    quiet = {"GITHUB_ACTIONS" => "false", "GIT_CONFIG_GLOBAL" => "/dev/null", "GIT_CONFIG_SYSTEM" => "/dev/null"}
+
+    before_all do
+      # A shell starts background jobs with some signals ignored, and children inherit that.
+      Packager::Cancellation::SIGNALS.each(&.reset)
+      directory = File.join(Dir.tempdir, "packager-spec-#{Random::Secure.hex(8)}")
+      Dir.mkdir_p(directory)
+      program = File.join(directory, "packager")
+      errors = IO::Memory.new
+      status = Process.run(
+        "crystal", ["build", "src/packager.cr", "-o", program],
+        chdir: File.dirname(__DIR__), output: errors, error: errors
+      )
+      raise "could not build packager: #{errors}" unless status.success?
+    end
+
+    after_all { FileUtils.rm_rf(directory) }
+
+    it "stops the step and exits with 128 plus the signal number" do
+      Packager::Cancellation::SIGNALS.each do |signal|
+        with_project do |root|
+          create_workflow_project(root, <<-YAML)
+            test:
+              steps:
+                - run: [sh, -c, "echo $$ > pid; exec sleep 60"]
+                - {when: always, run: [touch, after]}
+            YAML
+          errors = IO::Memory.new
+          process = Process.new(program, ["run", "test", root], env: quiet, error: errors)
+          pid = step_pid(File.join(root, "pid"))
+          process.signal(signal)
+          finish(process).exit_code.should eq(128 + signal.value)
+          errors.to_s.should contain("interrupted by SIG#{signal}")
+          alive?(pid).should be_false
+          File.exists?(File.join(root, "after")).should be_false
+        end
+      end
+    end
+
+    it "reports an interruption that also reached the step" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          test:
+            steps:
+              - run: [sh, -c, "echo $$ > pid; exec sleep 60"]
+              - {when: always, run: [touch, after]}
+          YAML
+        # Ctrl-C signals the whole process group; setsid gives the program its own.
+        process = Process.new("setsid", [program, "run", "test", root], env: quiet)
+        pid = step_pid(File.join(root, "pid"))
+        Process.signal(Signal::INT, -process.pid)
+        finish(process).exit_code.should eq(130)
+        alive?(pid).should be_false
+        File.exists?(File.join(root, "after")).should be_false
+      end
+    end
+
+    it "keeps ignoring a signal that its caller ignores" do
+      with_project do |root|
+        create_workflow_project(root, <<-YAML)
+          test:
+            steps:
+              - run: [sh, -c, "echo $$ > pid; until [ -e continue ]; do sleep 0.05; done"]
+              - run: [touch, after]
+          YAML
+        process = Process.new("sh", ["-c", %(trap "" HUP; exec "$@"), "sh", program, "run", "test", root], env: quiet)
+        step_pid(File.join(root, "pid"))
+        process.signal(Signal::HUP)
+        # Time for a wrongly handled signal to stop the step.
+        sleep 300.milliseconds
+        File.touch(File.join(root, "continue"))
+        finish(process).exit_code.should eq(0)
+        File.exists?(File.join(root, "after")).should be_true
+      end
+    end
+
+    it "removes the clean checkout" do
+      with_project do |root|
+        temporary = File.join(root, "tmp")
+        Dir.mkdir_p(temporary)
+        project, _ = status_project(root, %(test: {steps: [{run: [sh, -c, "echo $$ > '#{root}/pid'; exec sleep 60"]}]}))
+        process = Process.new(program, ["run", "test", project, "--clean"], env: quiet.merge({"TMPDIR" => temporary}))
+        pid = step_pid(File.join(root, "pid"))
+        Dir.children(temporary).should_not be_empty
+        process.signal(Signal::TERM)
+        finish(process).exit_code.should eq(143)
+        alive?(pid).should be_false
+        Dir.children(temporary).should be_empty
+        git(project, "worktree", "list").lines.size.should eq(1)
+      end
+    end
+
+    it "removes the clean checkout when its output is closed" do
+      with_project do |root|
+        temporary = File.join(root, "tmp")
+        Dir.mkdir_p(temporary)
+        project, _ = status_project(root, %(test: {secrets: [SPEC_TOKEN], steps: [{run: [sh, -c, "yes packaged | head -n 500000"]}]}))
+        process = Process.new(
+          program, ["run", "test", project, "--clean"],
+          env: quiet.merge({"TMPDIR" => temporary, "SPEC_TOKEN" => "s3cr3t-value"}),
+          output: Process::Redirect::Pipe
+        )
+        process.output.gets
+        process.output.close
+        finish(process).success?.should be_false
+        Dir.children(temporary).should be_empty
+        git(project, "worktree", "list").lines.size.should eq(1)
+      end
+    end
+
+    it "gives the commit an error status" do
+      with_project do |root|
+        project, commit = status_project(root, %(test: {steps: [{run: [sh, -c, "echo $$ > '#{root}/pid'; exec sleep 60"]}]}))
+        process = Process.new(program, ["run", "test", project, "--clean", "--status"], env: quiet.merge(fake_gh(root)))
+        step_pid(File.join(root, "pid"))
+        process.signal(Signal::TERM)
+        finish(process).exit_code.should eq(143)
+        calls = gh_calls(root)
+        calls.size.should eq(2)
+        calls.each(&.should(contain("statuses/#{commit}")))
+        calls[0].should contain("state=pending")
+        calls[1].should contain("state=error")
+        calls[1].should contain("description=Interrupted")
       end
     end
   end
