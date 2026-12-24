@@ -11,8 +11,9 @@ module Packager
       packager check [PROJECT] [--config PATH]
       packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--json]
       packager ci [PROJECT] [--tag TAG] [--reproducible] [BUILD OPTIONS]
-      packager run NAME [PROJECT] [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N]
+      packager run NAME [PROJECT] [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N] [--status]
       packager run --list [PROJECT] [--config PATH]
+      packager hook install NAME [PROJECT] [--config PATH] [--jobs N] [--status]
       packager schema [--output PATH]
       packager skill
       packager inspect ARTIFACT [--json]
@@ -51,20 +52,29 @@ module Packager
       end
     end
 
-    # Options of the run command.
+    # Options of the commands that run a workflow.
     private class RunSettings
       getter? list = false
       getter? dry_run = false
       getter? help = false
+      getter? status = false
       getter jobs = 1
+      # The commit to run in a temporary checkout, or `nil` for the project as it is.
+      property revision : String? = nil
       @config : String? = nil
-      @revision : String? = nil
 
+      # Registers the options of the run command.
       def register(options : OptionParser) : Nil
         options.on("--list", "List the workflows in the manifest") { @list = true }
         options.on("--dry-run", "Show the steps without running them") { @dry_run = true }
         options.on("--clean", "Run in a temporary checkout of the last commit") { @revision ||= "HEAD" }
         options.on("--revision REV", "Run in a temporary checkout of REV; implies --clean") { |value| @revision = value }
+        register_common(options)
+      end
+
+      # Registers the options that a push hook accepts too.
+      def register_common(options : OptionParser) : Nil
+        options.on("--status", "Set the commit status on GitHub with gh") { @status = true }
         options.on("-j N", "--jobs N", "Run up to N jobs at once (default: 1)") do |value|
           @jobs = value.to_i? || 0
           raise Error.new("--jobs must be a whole number of at least 1: #{value.inspect}") if @jobs < 1
@@ -73,19 +83,36 @@ module Packager
         options.on("-h", "--help", "Show this help") { @help = true }
       end
 
-      # Yields the manifest builder and the environment changes for the steps.
-      def open(project : String, stdout : IO, stderr : IO, & : Builder, Hash(String, String?) ->) : Nil
+      # Returns the arguments that `#register_common` parses back to the same options.
+      def common_arguments : Array(String)
+        arguments = [] of String
+        @config.try { |path| arguments << "--config" << path }
+        arguments << "--jobs" << @jobs.to_s if @jobs > 1
+        arguments << "--status" if @status
+        arguments
+      end
+
+      # Yields the manifest builder, the environment changes for the steps and
+      # the commit in the checkout, or `nil` when the project is used as it is.
+      def open(project : String, stdout : IO, stderr : IO, & : Builder, Hash(String, String?), String? ->) : Nil
         if revision = @revision
           CleanCheckout.open(project, revision) do |checkout|
-            yield Builder.new(checkout.project, @config, stdout: stdout, stderr: stderr), CleanCheckout.environment
+            yield Builder.new(checkout.project, @config, stdout: stdout, stderr: stderr), Git.environment, checkout.commit
           end
         else
-          yield Builder.new(project, @config, stdout: stdout, stderr: stderr), {} of String => String?
+          yield Builder.new(project, @config, stdout: stdout, stderr: stderr), {} of String => String?, nil
         end
       end
     end
 
-    def initialize(@args : Array(String), @stdout : IO = STDOUT, @stderr : IO = STDERR)
+    # Steps and hooks that need `packager` run the executable *packager*.
+    def initialize(
+      @args : Array(String),
+      @stdout : IO = STDOUT,
+      @stderr : IO = STDERR,
+      @stdin : IO = STDIN,
+      @packager : String = Process.executable_path || "packager",
+    )
     end
 
     # Runs the command and returns a process exit status.
@@ -107,6 +134,8 @@ module Packager
         ci(args)
       when "run"
         workflow(args)
+      when "hook"
+        hook(args)
       when "schema"
         schema(args)
       when "skill"
@@ -264,14 +293,26 @@ module Packager
         name = settings.list? ? nil : args.shift?
         raise Error.new("run requires a workflow name; use packager run --list to see the available workflows") unless settings.list? || name
         raise Error.new("run accepts at most one project directory") if args.size > 1
+        project = args[0]? || "."
+        if settings.status?
+          raise Error.new("--status cannot be combined with --list or --dry-run") if settings.list? || settings.dry_run?
+          raise Error.new("--status requires --clean or --revision, so that the status describes a commit") unless settings.revision
+          repository = Repository.parse(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub")
+        end
         Cancellation.trap do |cancellation|
-          settings.open(args[0]? || ".", @stdout, @stderr) do |builder, environment|
+          settings.open(project, @stdout, @stderr) do |builder, environment, commit|
             if name
               runner = WorkflowRunner.new(
-                builder.root, builder.manifest, @stdout, @stderr, github,
+                builder.root, builder.manifest, @stdout, @stderr, github, @packager,
                 environment: environment, cancellation: cancellation, parallel: settings.jobs
               )
-              settings.dry_run? ? runner.preview(name) : runner.run(name)
+              if settings.dry_run?
+                runner.preview(name)
+              elsif repository && commit
+                CommitStatus.new(repository, commit, name).track(@stderr) { runner.run(name) }
+              else
+                runner.run(name)
+              end
             else
               list_workflows(builder.manifest.workflows)
             end
@@ -289,6 +330,106 @@ module Packager
       workflows.each do |name, workflow|
         @stdout.puts("#{name.ljust(width)}  #{workflow.description}".rstrip)
       end
+    end
+
+    private def hook(args : Array(String)) : Nil
+      case action = args.shift?
+      when "install"
+        install_hook(args)
+      when "pre-push"
+        # Called by the installed hook.
+        pre_push(args)
+      when "report"
+        # Started in the background by pre-push.
+        report_status(args)
+      when nil, "--help", "-h"
+        @stdout.puts("Usage: packager hook install NAME [PROJECT] [OPTIONS]")
+      else
+        raise Error.new("unknown hook command #{action.inspect}; use packager hook install")
+      end
+    end
+
+    private def install_hook(args : Array(String)) : Nil
+      settings = RunSettings.new
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager hook install NAME [PROJECT] [OPTIONS]"
+        settings.register_common(options)
+      end
+      parser.parse(args)
+      if settings.help?
+        @stdout.puts(parser)
+        return
+      end
+      name = args.shift? || raise Error.new("hook install requires a workflow name; use packager run --list to see the available workflows")
+      raise Error.new("hook install accepts at most one project directory") if args.size > 1
+      project = args[0]? || "."
+      # Reports an unknown workflow now instead of at the next push.
+      settings.open(project, @stdout, @stderr) { |builder| WorkflowPlan.new(builder.manifest.workflows, name) }
+      path = PushHook.install(project, name, @packager, settings.common_arguments)
+      @stdout.puts("installed #{path}")
+      @stdout.puts("every push now runs the workflow #{name} first; delete the file to stop that")
+    end
+
+    private def pre_push(args : Array(String)) : Nil
+      settings = RunSettings.new
+      OptionParser.parse(args) { |options| settings.register_common(options) }
+      raise Error.new("hook pre-push is run by git; use packager hook install") unless args.size == 4
+      name, project, _, url = args
+      commits = PushHook.commits(project, @stdin)
+      return if commits.empty?
+      elapsed = Time.measure do
+        Cancellation.trap do |cancellation|
+          commits.each do |commit|
+            @stderr.puts("packager: running #{name} for #{commit[0, 12]}")
+            settings.revision = commit
+            # Standard output belongs to git push.
+            settings.open(project, @stderr, @stderr) do |builder, environment|
+              WorkflowRunner.new(
+                builder.root, builder.manifest, @stderr, @stderr, nil, @packager,
+                environment: environment, cancellation: cancellation, parallel: settings.jobs
+              ).run(name)
+            end
+          end
+        end
+      end
+      return unless settings.status?
+      if repository = Repository.parse(url)
+        start_report(project, repository, name, "Passed in #{CommitStatus.duration(elapsed)}", commits)
+      else
+        @stderr.puts("packager: no commit status, the remote is not on GitHub")
+      end
+    end
+
+    # GitHub accepts a status only after the push, which waits for the hook to end.
+    private def start_report(project : String, repository : Repository, name : String, description : String, commits : Array(String)) : Nil
+      log = Git.path(File.realpath(project), "packager-status.log")
+      command = [@packager, "hook", "report", "--", repository.host, repository.owner, repository.name, name, description] + commits
+      # A session of its own keeps the report alive when the terminal closes.
+      Process.find_executable("setsid").try { |setsid| command.unshift(setsid) }
+      File.open(log, "w") do |file|
+        Process.new(
+          command.first, command[1..], env: Git.environment, chdir: "/",
+          input: Process::Redirect::Close, output: file, error: file
+        )
+      end
+      @stderr.puts("packager: the commit status follows after the push; problems are logged to #{log}")
+    end
+
+    private def report_status(args : Array(String)) : Nil
+      args.shift if args.first? == "--"
+      raise Error.new("hook report is run by the push hook; use packager run --status") if args.size < 6
+      host, owner, repository, name, description = args
+      patience = CommitStatus::PATIENCE
+      failures = args[5..].compact_map do |commit|
+        CommitStatus.new(Repository.new(host, owner, repository), commit, name)
+          .post_when_available(CommitStatus::State::Success, description, patience)
+        nil
+      rescue ex : Error
+        # The push itself failed, so the other commits will not arrive either.
+        patience = Time::Span.zero if ex.is_a?(CommitStatus::Unavailable)
+        ex.message
+      end
+      raise Error.new(failures.join('\n')) unless failures.empty?
     end
 
     # Reports a failure to GitHub before the command exits.

@@ -384,6 +384,34 @@ workflows:
 - Masking prevents accidents. It does not stop a step from printing a secret in another form, such as Base64, or from writing it to a file.
 - Output passes through Packager to be masked, so programs may turn off colors and progress bars.
 
+#### Commit status
+
+`--status` reports the result to GitHub as the commit status `packager/WORKFLOW`:
+
+```sh
+packager run test --clean --status
+```
+
+- It needs `--clean` or `--revision`, because a status describes a commit and not a working tree.
+- The repository comes from the push URL of the project's remote. The commit must already be on GitHub.
+- Statuses are set through the GitHub CLI, so `gh` must be installed and signed in with write access to the repository.
+- The status contains the result and the duration, never output or error messages.
+- If the status cannot be set, the run fails.
+
+#### Push hook
+
+`packager hook install` runs a workflow before every `git push` from this repository:
+
+```sh
+packager hook install test --jobs 4 --status
+```
+
+- Each pushed commit is tested in a clean checkout. A failed workflow stops the push. Deleted branches and tags are skipped.
+- With `--status`, a background process waits up to about ten minutes for the commits to appear on GitHub and then marks them as passed. Problems are logged to `packager-status.log` in the Git directory. A stopped push sends no status, because GitHub does not have the commit.
+- The hook stores the path of the `packager` executable and the given options. Run the command again to change them, or delete the hook file to remove it.
+- An existing `pre-push` hook is never replaced unless Packager installed it. Hook directories shared through the global or system Git configuration are refused.
+- `git push --no-verify` skips the hook, so it does not replace checks that GitHub enforces.
+
 ### Reproducibility
 
 With identical archive-tool versions, selected contents, paths, executable bits, manifest metadata, and Packager version, builds produce byte-identical artifacts. Files are sorted, non-executable modes become `0644`, executable modes become `0755`, ownership is normalized, and timestamps are fixed at `2000-01-01 00:00:00 UTC`. Archiver option environment variables are cleared, ZIP builds use UTC, and temporary workspaces are private to the current user.
@@ -435,6 +463,8 @@ packager run test path/to/project --config packager.yml
 packager run test --clean
 packager run test --revision v1.0.0
 packager run test --jobs 4
+packager run test --clean --status
+packager hook install test
 ```
 
 Export the manifest schema:
@@ -518,7 +548,7 @@ Pass the tag only in jobs triggered by a tag. On branch pushes `GITHUB_REF_NAME`
 - run: packager run test
 ```
 
-GitHub still provides triggers, runners, and the values of secrets. Pass those that a workflow declares in the step's `env`.
+On GitHub Actions, GitHub provides triggers, runners, and the values of secrets. Pass those that a workflow declares in the step's `env`. To run a workflow without GitHub Actions, use the [push hook](#push-hook).
 
 ## Linux installer
 

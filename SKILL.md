@@ -104,6 +104,8 @@ workflows:
 - Steps receive `PACKAGER_PROJECT`, `PACKAGER_NAME`, `PACKAGER_VERSION`, `PACKAGER_WORKFLOW`, and `PACKAGER_ENV`.
 - A step appends `NAME=value` or `NAME<<END` … `END` lines to the file `$PACKAGER_ENV` to set variables for the later steps of the same workflow.
 - `secrets` lists names of environment variables that must be set. Their values are masked in output. Never write a secret value into the manifest.
+- `--status` sets the GitHub commit status `packager/WORKFLOW` through `gh`. It needs `--clean` or `--revision` and a commit that is already on GitHub. Statuses are visible to others, so use it only when the user asks.
+- `packager hook install NAME` writes a `pre-push` hook that tests each pushed commit in a clean checkout and stops the push on failure. With `--status` it reports passed commits after the push. It changes the user's repository, so install it only when the user asks.
 - `build` and `ci` never start workflows. Packager 0.5.0 and older reject manifests with `workflows`; later versions reject workflow fields they do not know.
 
 Workflow steps have the same trust boundary as actions.
@@ -120,6 +122,8 @@ packager ci --tag v1.0.0
 packager run --list
 packager run release
 packager run test --clean
+packager run test --clean --status
+packager hook install test
 packager run test --jobs 4
 packager inspect dist/my-app-1.0.0.tar.gz --json
 packager verify dist/my-app-1.0.0.run --require-checksum

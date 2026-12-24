@@ -30,6 +30,44 @@ rescue File::Error
   false
 end
 
+# Creates an executable `gh` in *root* that logs its arguments and then runs *body*; returns the environment that selects it.
+private def fake_gh(root : String, body = "exit 0") : Hash(String, String)
+  directory = File.join(root, "fake-bin")
+  Dir.mkdir_p(directory)
+  script = File.join(directory, "gh")
+  File.write(script, "#!/bin/sh\necho \"$*\" >> '#{root}/gh.log'\n#{body}\n")
+  File.chmod(script, 0o755)
+  {
+    "PATH"              => "#{directory}:#{ENV["PATH"]}",
+    "GIT_CONFIG_GLOBAL" => "/dev/null",
+    "GIT_CONFIG_SYSTEM" => "/dev/null",
+    "GITHUB_ACTIONS"    => "false",
+  }
+end
+
+# Creates a committed project with *workflows* in `project` below *root*; returns its path and commit.
+private def status_project(root : String, workflows : String, remote = "git@github.com:acme/demo.git") : {String, String}
+  project = File.join(root, "project")
+  Dir.mkdir_p(project)
+  create_workflow_project(project, workflows)
+  commit = commit_all(project)
+  git(project, "remote", "add", "origin", remote)
+  {project, commit}
+end
+
+private def gh_calls(root : String) : Array(String)
+  log = File.join(root, "gh.log")
+  File.exists?(log) ? File.read_lines(log) : [] of String
+end
+
+private def eventually(limit = 5.seconds, & : -> Bool) : Bool
+  (limit / 20.milliseconds).to_i.times do
+    return true if yield
+    sleep 20.milliseconds
+  end
+  false
+end
+
 describe "workflow engine" do
   describe "step conditions" do
     it "runs failure and always steps after a failure and keeps the first error" do
@@ -800,6 +838,265 @@ describe "workflow engine" do
         masked << text[position..]
         masked.finish
         output.to_s.should eq("a *** b s3cr3t-valu")
+      end
+    end
+  end
+
+  describe "commit status" do
+    it "recognizes repositories in push URLs" do
+      {
+        "https://github.com/acme/demo.git"           => "github.com acme/demo",
+        "https://user@github.com/acme/demo"          => "github.com acme/demo",
+        "git@github.com:acme/demo.git"               => "github.com acme/demo",
+        "ssh://git@github.com/acme/demo.git"         => "github.com acme/demo",
+        "ssh://git@ssh.github.com:443/acme/demo.git" => "github.com acme/demo",
+        "/srv/git/demo.git"                          => nil,
+        "../demo"                                    => nil,
+        "file:///srv/demo.git"                       => nil,
+        "https://gitlab.com/group/subgroup/demo"     => nil,
+      }.each do |url, expected|
+        repository = Packager::Repository.parse(url)
+        repository.try { |found| "#{found.host} #{found}" }.should eq(expected)
+      end
+    end
+
+    it "reports a passed workflow" do
+      with_project do |root|
+        project, commit = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        status, _, errors = run_cli(["run", "test", project, "--clean", "--status"], fake_gh(root))
+        errors.should eq("")
+        status.should eq(0)
+        calls = gh_calls(root)
+        calls.size.should eq(2)
+        calls.each { |call| call.should contain("repos/acme/demo/statuses/#{commit} ") }
+        calls.each { |call| call.should contain("context=packager/test") }
+        calls[0].should contain("state=pending")
+        calls[1].should contain("state=success")
+      end
+    end
+
+    it "reports a failed workflow without its error text" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["false"]}]}))
+        status, _, _ = run_cli(["run", "test", project, "--clean", "--status"], fake_gh(root))
+        status.should eq(1)
+        calls = gh_calls(root)
+        calls.size.should eq(2)
+        calls[1].should contain("state=failure")
+        calls[1].should match(/description=Failed after \S+$/)
+      end
+    end
+
+    it "keeps the workflow failure when the final status cannot be set" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["false"]}]}))
+        environment = fake_gh(root, %(case "$*" in (*state=pending*) exit 0;; esac\necho "gh: Not Found (HTTP 404)" >&2\nexit 1))
+        status, _, errors = run_cli(["run", "test", project, "--clean", "--status"], environment)
+        status.should eq(1)
+        errors.should contain("could not set the status of")
+        errors.should contain("false")
+      end
+    end
+
+    it "fails when a status is refused" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        environment = fake_gh(root, %(echo "gh: Not Found (HTTP 404)" >&2\nexit 1))
+        status, _, errors = run_cli(["run", "test", project, "--clean", "--status"], environment)
+        status.should eq(1)
+        errors.should contain("on acme/demo")
+      end
+    end
+
+    it "waits until the commit is available" do
+      with_project do |root|
+        body = %(test "$(wc -l < '#{root}/gh.log')" -ge 3 && exit 0\necho "gh: No commit found for SHA (HTTP 422)" >&2\nexit 1)
+        repository = Packager::Repository.new("github.com", "acme", "demo")
+        with_environment(fake_gh(root, body)) do
+          Packager::CommitStatus.new(repository, "a" * 40, "test")
+            .post_when_available(Packager::CommitStatus::State::Success, "Passed", 1.second, 1.millisecond)
+        end
+        gh_calls(root).size.should eq(3)
+      end
+    end
+
+    it "stops waiting at its limit and at a refusal" do
+      with_project do |root|
+        repository = Packager::Repository.new("github.com", "acme", "demo")
+        report = Packager::CommitStatus.new(repository, "a" * 40, "test")
+        with_environment(fake_gh(root, %(echo "gh: No commit found for SHA (HTTP 422)" >&2\nexit 1))) do
+          expect_raises(Packager::CommitStatus::Unavailable) do
+            report.post_when_available(Packager::CommitStatus::State::Success, "Passed", 5.milliseconds, 1.millisecond)
+          end
+        end
+        File.delete(File.join(root, "gh.log"))
+        with_environment(fake_gh(root, "exit 4")) do
+          expect_raises(Packager::Error) do
+            report.post_when_available(Packager::CommitStatus::State::Success, "Passed", 1.minute, 1.millisecond)
+          end
+        end
+        gh_calls(root).size.should eq(1)
+      end
+    end
+
+    it "requires a commit and a GitHub remote" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}), "/srv/git/demo.git")
+        environment = fake_gh(root)
+        {
+          ["--status"]                         => "--status requires --clean or --revision",
+          ["--status", "--clean", "--dry-run"] => "--status cannot be combined with --list or --dry-run",
+          ["--status", "--clean"]              => "--status requires a push remote on GitHub",
+        }.each do |options, message|
+          status, _, errors = run_cli(["run", "test", project] + options, environment)
+          status.should eq(1)
+          errors.should contain(message)
+        end
+        gh_calls(root).should be_empty
+      end
+    end
+  end
+
+  describe "push hook" do
+    it "installs a hook that hands git's input to Packager" do
+      with_project do |root|
+        project, commit = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        remote = File.join(root, "remote.git")
+        git(root, "init", "--bare", "--quiet", remote)
+        git(project, "remote", "set-url", "origin", remote)
+        fake = File.join(root, "fake packager")
+        File.write(fake, "#!/bin/sh\necho \"$*\" > '#{root}/hook.log'\ncat >> '#{root}/hook.log'\n")
+        File.chmod(fake, 0o755)
+        with_environment(fake_gh(root)) do
+          2.times do
+            output, errors = IO::Memory.new, IO::Memory.new
+            cli = Packager::CLI.new(["hook", "install", "test", project, "--jobs", "2", "--status"], output, errors, IO::Memory.new, fake)
+            cli.run.should eq(0)
+            errors.to_s.should eq("")
+            output.to_s.should contain("installed ")
+          end
+        end
+        git(project, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        lines = File.read_lines(File.join(root, "hook.log"))
+        lines[0].should eq("hook pre-push --jobs 2 --status -- test . origin #{remote}")
+        lines[1].should contain(" #{commit} refs/heads/main ")
+      end
+    end
+
+    it "keeps hooks that it did not install" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        hook = File.join(project, ".git/hooks/pre-push")
+        Dir.mkdir_p(File.dirname(hook))
+        File.write(hook, "#!/bin/sh\n")
+        status, _, errors = run_cli(["hook", "install", "test", project], fake_gh(root))
+        status.should eq(1)
+        errors.should contain("already exists")
+        File.read(hook).should eq("#!/bin/sh\n")
+      end
+    end
+
+    it "refuses hooks shared between repositories" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        shared = File.join(root, "shared")
+        config = File.join(root, "gitconfig")
+        File.write(config, "[core]\n\thooksPath = #{shared}\n")
+        environment = fake_gh(root).merge({"GIT_CONFIG_GLOBAL" => config})
+        status, _, errors = run_cli(["hook", "install", "test", project], environment)
+        status.should eq(1)
+        errors.should contain("core.hooksPath in the global git configuration")
+        File.exists?(shared).should be_false
+      end
+    end
+
+    it "rejects an unknown workflow at installation" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        status, _, errors = run_cli(["hook", "install", "missing", project], fake_gh(root))
+        status.should eq(1)
+        errors.should contain("missing")
+        File.exists?(File.join(project, ".git/hooks/pre-push")).should be_false
+      end
+    end
+
+    it "selects each pushed commit once and skips deletions" do
+      with_project do |root|
+        project, commit = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        git(project, "tag", "-a", "v1", "-m", "v1")
+        tag = git(project, "rev-parse", "refs/tags/v1")
+        tag.should_not eq(commit)
+        zero = "0" * 40
+        input = IO::Memory.new(<<-INPUT)
+          refs/heads/main #{commit} refs/heads/main #{zero}
+          refs/tags/v1 #{tag} refs/tags/v1 #{zero}
+          (delete) #{zero} refs/heads/old #{commit}
+          INPUT
+        Packager::PushHook.commits(project, input).should eq([commit])
+        expect_raises(Packager::Error, "unexpected pre-push input") do
+          Packager::PushHook.commits(project, IO::Memory.new("nonsense\n"))
+        end
+      end
+    end
+
+    it "tests the pushed commit instead of the working tree" do
+      with_project do |root|
+        project, good = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        create_workflow_project(project, %(test: {steps: [{run: ["false"]}]}))
+        bad = commit_all(project)
+        zero = "0" * 40
+        with_environment(fake_gh(root)) do
+          {good => 0, bad => 1}.each do |commit, expected|
+            input = IO::Memory.new("refs/heads/main #{commit} refs/heads/main #{zero}\n")
+            output, errors = IO::Memory.new, IO::Memory.new
+            args = ["hook", "pre-push", "--", "test", project, "origin", "git@github.com:acme/demo.git"]
+            Packager::CLI.new(args, output, errors, input, "/bin/false").run.should eq(expected)
+            output.to_s.should eq("")
+            errors.to_s.should contain("running test for #{commit[0, 12]}")
+          end
+        end
+        git(project, "worktree", "list").lines.size.should eq(1)
+        gh_calls(root).should be_empty
+      end
+    end
+
+    it "starts the status report only after a passed gate" do
+      with_project do |root|
+        project, good = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        create_workflow_project(project, %(test: {steps: [{run: ["false"]}]}))
+        bad = commit_all(project)
+        fake = File.join(root, "packager")
+        log = File.join(root, "report.log")
+        File.write(fake, "#!/bin/sh\necho \"$*\" >> '#{log}'\n")
+        File.chmod(fake, 0o755)
+        with_environment(fake_gh(root)) do
+          {bad => 1, good => 0}.each do |commit, expected|
+            input = IO::Memory.new("refs/heads/main #{commit} refs/heads/main #{"0" * 40}\n")
+            args = ["hook", "pre-push", "--status", "--", "test", project, "origin", "git@github.com:acme/demo.git"]
+            Packager::CLI.new(args, IO::Memory.new, IO::Memory.new, input, fake).run.should eq(expected)
+          end
+        end
+        eventually { File.exists?(log) && File.read(log).ends_with?('\n') }.should be_true
+        lines = File.read_lines(log)
+        lines.size.should eq(1)
+        lines[0].should start_with("hook report -- github.com acme demo test Passed in ")
+        lines[0].should end_with(" #{good}")
+      end
+    end
+
+    it "reports every commit" do
+      with_project do |root|
+        commits = ["a" * 40, "b" * 40]
+        args = ["hook", "report", "--", "github.com", "acme", "demo", "test", "Passed in 1s"] + commits
+        status, _, errors = run_cli(args, fake_gh(root))
+        errors.should eq("")
+        status.should eq(0)
+        calls = gh_calls(root)
+        calls.size.should eq(2)
+        calls.zip(commits) do |call, commit|
+          call.should contain("statuses/#{commit} ")
+          call.should contain("state=success")
+        end
       end
     end
   end
