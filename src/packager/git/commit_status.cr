@@ -1,5 +1,5 @@
-require "./command"
-require "./error"
+require "../system/command"
+require "../error"
 require "./repository"
 
 module Packager

@@ -1,6 +1,6 @@
-require "./error"
+require "../error"
 require "./exported_environment"
-require "./temporary_directory"
+require "../system/temporary_directory"
 
 module Packager
   # Owns the files through which the steps of one job export environment variables.

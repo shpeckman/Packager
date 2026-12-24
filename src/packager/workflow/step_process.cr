@@ -1,8 +1,8 @@
-require "./cancellation"
-require "./command"
-require "./error"
+require "../system/cancellation"
+require "../system/command"
+require "../error"
 require "./job_output"
-require "./process_tree"
+require "../system/process_tree"
 
 module Packager
   # :nodoc:

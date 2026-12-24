@@ -1,5 +1,5 @@
 require "random/secure"
-require "./job_output"
+require "../workflow/job_output"
 
 module Packager
   # Reports errors and results to a GitHub Actions job.

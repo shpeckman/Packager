@@ -1,5 +1,5 @@
 require "./cancellation"
-require "./error"
+require "../error"
 
 module Packager
   # Runs external archive tools and captures their diagnostics.

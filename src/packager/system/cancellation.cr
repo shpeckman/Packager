@@ -1,5 +1,5 @@
 require "c/signal"
-require "./error"
+require "../error"
 
 module Packager
   # Raised when a signal stops a run.
