@@ -146,6 +146,7 @@ actions:
   "version": "1.2.0",
   "description": "Example application",
   "license": "MIT",
+  "repository": "OWNER/NAME",
   "formats": ["tar.gz", "zip", "run"],
   "files": [
     "bin/**",
@@ -257,6 +258,38 @@ actions:
 - `--platform` builds only some of the declared platforms.
 - The `.run` installer of a platform refuses to install on other machines, even with `--force`. `--list` and `--verify` work everywhere.
 - Packager 0.7.1 and older reject manifests with `platforms`.
+
+### Install command for your project
+
+Set `repository` to the GitHub repository that holds your releases:
+
+```json
+"repository": "OWNER/NAME"
+```
+
+`packager build` then also writes `install.sh` to the output directory and prints the command that runs it:
+
+```sh
+curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | sh
+```
+
+Upload `install.sh` to the GitHub release together with the `.run` files. The release tag must be the version, with or without a leading `v`.
+
+The script downloads the `.run` package of the machine, checks it against the SHA-256 recorded at build time, and installs it to `~/.local`. If the entrypoint lacks shared libraries, it lists them and installs nothing. Options after `sh -s --` go to the `.run` installer:
+
+```sh
+# Upgrade, replacing existing files
+curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | sh -s -- --force
+# Install somewhere else
+curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | sh -s -- --prefix /opt/demo
+```
+
+- The repository must be public; downloads from a private one fail with a 404.
+- `formats` must include `run`.
+- A build that leaves out `run` or a declared platform writes no `install.sh`, because the script would miss packages.
+- Packager does not replace an `install.sh` it did not generate; the build fails instead.
+- `install.sh` has no checksum sidecar and is not in the artifact list.
+- Packager 0.8.0 and older reject manifests with `repository`.
 
 ### Workflows
 
@@ -514,7 +547,7 @@ List the built artifacts as JSON:
 packager build --json
 ```
 
-The document holds `name`, `version`, and `artifacts` with `format`, `path`, `bytes`, `sha256`, and, if the manifest declares platforms, `platform`. Action output and logs go to standard error.
+The document holds `name`, `version`, and `artifacts` with `format`, `path`, `bytes`, `sha256`, and, if the manifest declares platforms, `platform`. If the build wrote `install.sh`, it also holds `install_script` and `install_command`. Action output and logs go to standard error.
 
 Run a workflow from the manifest:
 
@@ -589,7 +622,7 @@ The second build uses the same working tree. If a pre-packaging command skips wo
 
 ### GitHub Actions
 
-Inside a GitHub Actions job, `packager ci` also reports failures as error annotations, adds an artifact table to the job summary, and sets the step outputs `name`, `version`, and `artifacts` (one absolute path per line). With Packager installed on the runner:
+Inside a GitHub Actions job, `packager ci` also reports failures as error annotations, adds an artifact table to the job summary, and sets the step outputs `name`, `version`, and `artifacts` (one absolute path per line), plus `install_script` if the build wrote `install.sh`. With Packager installed on the runner:
 
 ```yaml
 - id: package

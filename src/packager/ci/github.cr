@@ -37,6 +37,7 @@ module Packager
     # Appends *report* to the step outputs and the job summary.
     #
     # Sets the outputs `name`, `version` and `artifacts`, which holds one absolute path per line.
+    # Also sets `install_script` to the path of the generated `install.sh`, if the build wrote one.
     def publish(report : Report) : Nil
       append("GITHUB_OUTPUT") { |io| write_outputs(io, report) }
       append("GITHUB_STEP_SUMMARY") { |io| write_summary(io, report) }
@@ -60,11 +61,13 @@ module Packager
     end
 
     private def write_outputs(io : IO, report : Report) : Nil
-      {
+      outputs = {
         "name"      => report.name,
         "version"   => report.version,
         "artifacts" => report.artifacts.map(&.path).join('\n'),
-      }.each do |name, value|
+      }
+      report.install_script.try { |path| outputs["install_script"] = path }
+      outputs.each do |name, value|
         # A random delimiter keeps values from ending their own block.
         delimiter = "packager-#{Random::Secure.hex(16)}"
         io << name << "<<" << delimiter << '\n' << value << '\n' << delimiter << '\n'

@@ -16,6 +16,8 @@ module Packager
     property version : String
     property description : String = ""
     property license : String = ""
+    @[JSON::Field(ignore_serialize: repository.nil?, pattern: "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$", description: "GitHub repository, as OWNER/NAME, whose releases the generated install.sh downloads from")]
+    property repository : String? = nil
     @[JSON::Field(description: "Artifact formats to build")]
     property formats : Array(String) = ["tar.gz"]
     @[JSON::Field(ignore_serialize: platforms.empty?, description: "Machine architectures to build separate packages for, as printed by uname -m")]
@@ -45,6 +47,14 @@ module Packager
       end
       raise Error.new("files must contain at least one source pattern") if @files.empty?
       raise Error.new("formats must contain at least one format") if @formats.empty?
+      if repository = @repository
+        unless repository.matches?(/\A[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+\z/)
+          raise Error.new("repository must be a GitHub repository written as OWNER/NAME")
+        end
+        unless @formats.includes?("run")
+          raise Error.new("repository needs the run format, which install.sh downloads")
+        end
+      end
 
       @formats.each do |format|
         unless Builder::FORMATS.includes?(format)

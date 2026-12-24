@@ -78,6 +78,8 @@ Action environment:
 
 `platforms: [x86_64, aarch64]` (also `riscv64`) builds separate packages named `NAME-VERSION-PLATFORM.FORMAT`. Pre-actions, collection, and packaging repeat for each platform; post-actions run once. Packager does not cross-compile: pre-actions must build for `$PACKAGER_PLATFORM` and replace the previous platform's files. An ELF `entrypoint` for another machine fails the build. The `.run` installer refuses other machines. Packager 0.7.1 and older reject `platforms`.
 
+Set `"repository": "OWNER/NAME"` (public GitHub repository, `run` format required) to also write `install.sh` to the output directory. Upload it to the release with the `.run` files, under the tag `vVERSION` or `VERSION`; users then run `curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | sh`, adding `-s -- --force` to upgrade. It installs to `~/.local`, checks the pinned SHA-256, and stops when shared libraries are missing. Builds that leave out `run` or a declared platform write no script. Packager 0.8.0 and older reject `repository`.
+
 Actions execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects. Prefer detached signatures over modifying artifacts after checksum generation.
 
 ## Named workflows
@@ -142,9 +144,9 @@ packager verify dist/my-app-1.0.0.run --require-checksum
 
 Builds write SHA-256 sidecars. Verification checks archive integrity and the sidecar when present; `--require-checksum` rejects a missing sidecar. Builds normalize ordering, ownership, modes, and timestamps; archive-tool environments are sanitized and ZIP timestamps use UTC. Keep archive-tool versions consistent when comparing digests.
 
-`build --json` writes the artifact list to stdout and all logs to stderr.
+`build --json` writes the artifact list, and `install_script` and `install_command` if `install.sh` was written, to stdout and all logs to stderr.
 
-`packager ci` accepts every build option. It validates the manifest and tag, runs pre-packaging actions, builds, verifies every artifact with its sidecar, and runs post-packaging actions only after all checks pass. `--tag` requires the manifest version, with or without a leading `v`; pass `$GITHUB_REF_NAME` only in tag jobs. `--reproducible` runs pre-packaging actions and packaging a second time in the same tree and compares digests, so an incremental build command that skips finished work leaves compilation unchecked. In GitHub Actions it also writes error annotations, a job summary, and the step outputs `name`, `version`, and `artifacts`.
+`packager ci` accepts every build option. It validates the manifest and tag, runs pre-packaging actions, builds, verifies every artifact with its sidecar, and runs post-packaging actions only after all checks pass. `--tag` requires the manifest version, with or without a leading `v`; pass `$GITHUB_REF_NAME` only in tag jobs. `--reproducible` runs pre-packaging actions and packaging a second time in the same tree and compares digests, so an incremental build command that skips finished work leaves compilation unchecked. In GitHub Actions it also writes error annotations, a job summary, and the step outputs `name`, `version`, `artifacts`, and, if written, `install_script`.
 
 ## Installation
 

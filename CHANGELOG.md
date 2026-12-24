@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.9.0] - 2026-12-24
+
+### Added
+
+- generate a curl installer for packages
+
 ## [0.8.0] - 2026-12-24
 
 ### Breaking

@@ -301,6 +301,7 @@ module Packager
       @stdout.puts("package: #{builder.manifest.name} #{builder.manifest.version}")
       @stdout.puts("formats: #{builder.formats.join(", ")}")
       @stdout.puts("platforms: #{builder.platforms.join(", ")}") unless builder.platforms.empty?
+      builder.manifest.repository.try { |repository| @stdout.puts("repository: #{repository}") }
     end
 
     private def build(args : Array(String)) : Nil
@@ -317,7 +318,7 @@ module Packager
       raise Error.new("build accepts at most one project directory") if args.size > 1
       report = Cancellation.trap do |cancellation|
         builder = settings.builder(args[0]? || ".", log(settings.json?), @stderr, cancellation)
-        Report.new(builder.manifest, builder.build)
+        Report.new(builder.manifest, builder.build, builder.install_script)
       end
       report.write(@stdout, settings.json?)
     end
@@ -343,7 +344,7 @@ module Packager
         log = log(settings.json?)
         report = Cancellation.trap do |cancellation|
           builder = settings.builder(args[0]? || ".", log, @stderr, cancellation)
-          Report.new(builder.manifest, CI.new(builder, tag, reproducible, log).run)
+          Report.new(builder.manifest, CI.new(builder, tag, reproducible, log).run, builder.install_script)
         end
         github.try(&.publish(report))
         report.write(@stdout, settings.json?)
