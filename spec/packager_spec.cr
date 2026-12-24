@@ -760,6 +760,30 @@ describe Packager do
     end
   end
 
+  it "names a missing tool instead of blaming the installer archive" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["run"])
+      installer = Packager::Builder.new(root).build.first.path
+      tools = File.join(root, "tools")
+      Dir.mkdir(tools)
+      %w(sh sed tail uname mktemp rm mkdir cat basename dirname grep).each do |tool|
+        if path = Process.find_executable(tool)
+          File.symlink(path, File.join(tools, tool))
+        end
+      end
+      prefix = File.join(root, "not-created")
+
+      error = IO::Memory.new
+      status = Process.run(File.join(tools, "sh"), [installer, "--prefix", prefix],
+        env: {"PATH" => tools}, error: error)
+      status.success?.should be_false
+      error.to_s.should contain("required tool not found: tar")
+      error.to_s.should_not contain("embedded archive is invalid")
+      Dir.exists?(prefix).should be_false
+    end
+  end
+
   it "installs stable file modes under a restrictive caller umask" do
     with_project do |root|
       create_project(root)

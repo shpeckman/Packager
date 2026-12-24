@@ -157,6 +157,11 @@ module Packager
         payload | tar -xzf - -C "$prefix"
       }
 
+      if ! command -v tar >/dev/null 2>&1; then
+        echo "$program: required tool not found: tar" >&2
+        exit 1
+      fi
+
       case "$mode" in
         list)
           entries | sed -n 's|^d |./|p'
@@ -192,6 +197,10 @@ module Packager
           trap 'rm -rf "$work"' EXIT
           trap 'exit 1' HUP INT TERM
           if ! payload | tar -tzf - >/dev/null; then
+            if ! command -v gzip >/dev/null 2>&1; then
+              echo "$program: required tool not found: gzip" >&2
+              exit 1
+            fi
             echo "$program: embedded archive is invalid; installation aborted" >&2
             exit 1
           fi
