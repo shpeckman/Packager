@@ -253,6 +253,61 @@ describe Packager do
     end
   end
 
+  it "leaves existing directories as they are" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["run"])
+      installer = Packager::Builder.new(root).build.first.path
+
+      prefix = File.join(root, "prefix")
+      existing = File.join(prefix, "assets")
+      Dir.mkdir_p(existing)
+      File.write(File.join(existing, "private"), "mine\n")
+      File.chmod(existing, 0o700)
+      Packager::Command.run!(installer, ["--prefix", prefix])
+      File.info(existing).permissions.value.should eq(0o700)
+      File.info(File.join(prefix, "lib/example")).permissions.value.should eq(0o755)
+      File.file?(File.join(existing, "data.txt")).should be_true
+    end
+  end
+
+  it "installs nothing when a directory is not writable" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["run"])
+      installer = Packager::Builder.new(root).build.first.path
+
+      prefix = File.join(root, "prefix")
+      existing = File.join(prefix, "lib")
+      Dir.mkdir_p(existing)
+      File.chmod(existing, 0o555)
+      # Root can write anywhere.
+      next if File::Info.writable?(existing)
+      expect_raises(Packager::Error, "cannot write to #{existing}; rerun with suitable permissions") do
+        Packager::Command.run!(installer, ["--prefix", prefix])
+      end
+      Dir.children(prefix).should eq(["lib"])
+    end
+  end
+
+  it "rejects a symbolic link as installer prefix" do
+    with_project do |root|
+      create_project(root)
+      write_manifest(root, formats: ["run"])
+      installer = Packager::Builder.new(root).build.first.path
+
+      Dir.mkdir_p(File.join(root, "real"))
+      link = File.join(root, "link")
+      File.symlink("real", link)
+      {link, "#{link}/", "#{link}//"}.each do |prefix|
+        expect_raises(Packager::Error, /installation prefix must not be a symbolic link: #{Regex.escape(link)}\z/) do
+          Packager::Command.run!(installer, ["--prefix", prefix])
+        end
+      end
+      Dir.children(File.join(root, "real")).should be_empty
+    end
+  end
+
   it "checks installer paths with unusual names" do
     with_project do |root|
       create_project(root)

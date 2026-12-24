@@ -76,6 +76,11 @@ module Packager
         esac
       done
 
+      # A trailing slash would hide that the prefix is a symbolic link.
+      while [ "$prefix" != / ] && [ "${prefix%/}" != "$prefix" ]; do
+        prefix=${prefix%/}
+      done
+
       payload() {
         tail -n +__PAYLOAD_LINE__ "$0"
       }
@@ -113,10 +118,18 @@ module Packager
         IFS=$old_ifs
       }
 
-      # Fails when a file would take the place of a directory, and adds an existing
-      # file that the entry would replace to the conflicts.
+      # Fails when the entry cannot be created or a file would take the place of a
+      # directory, and adds an existing file that it would replace to the conflicts.
       check_conflict() {
         existing=$prefix/$2
+        parent=${existing%/*}
+        parent=${parent:-/}
+        if [ "$1" = f ] || [ ! -d "$existing" ]; then
+          if [ -d "$parent" ] && { [ ! -w "$parent" ] || [ ! -x "$parent" ]; }; then
+            echo "$program: cannot write to $parent; rerun with suitable permissions" >&2
+            exit 1
+          fi
+        fi
         if [ "$1" = f ] && [ -d "$existing" ]; then
           printf '%s\n' "$program: a directory is in the place of a packaged file: $existing" >&2
           exit 1
@@ -126,8 +139,26 @@ module Packager
         fi
       }
 
+      # Creates only the missing directories, because tar would change the mode, time
+      # and owner of existing ones. The archive contains no directories.
+      extract() {
+        while IFS= read -r entry; do
+          case "$entry" in
+            "d "*) ;;
+            *) continue ;;
+          esac
+          directory=$prefix/${entry#d }
+          directory=${directory%/}
+          if [ ! -d "$directory" ]; then
+            rm -f "$directory" && mkdir "$directory" || return 1
+          fi
+        done < "$work/entries"
+        payload | tar -xzf - -C "$prefix"
+      }
+
       case "$mode" in
         list)
+          entries | sed -n 's|^d |./|p'
           payload | tar -tzf -
           ;;
         verify)
@@ -180,7 +211,10 @@ module Packager
             echo "$program: cannot write to $prefix; rerun with suitable permissions" >&2
             exit 1
           fi
-          payload | tar -xzf - -C "$prefix"
+          if ! extract; then
+            echo "$program: the installation in $prefix is incomplete; use --force to repeat it" >&2
+            exit 1
+          fi
           echo "Installed #{manifest.name} #{manifest.version} to $prefix"
           ;;
       esac
@@ -198,6 +232,23 @@ module Packager
         File.open(payload, "r") { |input| IO.copy(input, output) }
       end
       File.chmod(path, 0o755)
+    end
+
+    # Returns the packaged directories as `./PATH/`; empty for installers that
+    # have them in their archive.
+    def self.directories(path : String) : Array(String)
+      directories = [] of String
+      inside = false
+      File.each_line(path) do |line|
+        break if line == PAYLOAD_MARKER.strip
+        if inside
+          break if line == "__PACKAGER_ENTRIES_END__"
+          directories << "./#{line.lchop("d ").rchop('/')}/" if line.starts_with?("d ")
+        elsif line.ends_with?("<<'__PACKAGER_ENTRIES_END__'")
+          inside = true
+        end
+      end
+      directories
     end
 
     # Returns the byte offset of an installer's embedded tar.gz stream.

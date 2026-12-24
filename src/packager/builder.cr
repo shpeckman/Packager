@@ -114,13 +114,13 @@ module Packager
       Dir.mkdir_p(File.dirname(staged_path))
       case format
       when "tar.gz"
-        build_tar(staging, staged_path)
+        build_tar(staging, staged_path, staging_entries(staging))
       when "zip"
         build_zip(staging, staged_path)
       when "run"
         payload = File.join(workspace, "payload.tar.gz")
-        build_tar(staging, payload)
         directories, files = staging_entries(staging).partition { |entry| File.directory?(File.join(staging, entry)) }
+        build_tar(staging, payload, files)
         Installer.write(staged_path, payload, @manifest, directories, files)
       else
         raise Error.new("unsupported format: #{format}")
@@ -129,9 +129,9 @@ module Packager
       {artifact, staged_path}
     end
 
-    private def build_tar(staging : String, destination : String) : Nil
+    private def build_tar(staging : String, destination : String, entries : Array(String)) : Nil
       input = IO::Memory.new
-      staging_entries(staging).each do |entry|
+      entries.each do |entry|
         input << "./" << entry << '\0'
       end
       input.rewind
