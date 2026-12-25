@@ -39,8 +39,8 @@ main() {
 
   [ "$(uname -s)" = Linux ] || fail "unsupported operating system: $(uname -s)"
   case $(uname -m) in
-    x86_64|amd64) machine=x86_64 ;;
-    aarch64|arm64) machine=aarch64 ;;
+    x86_64 | amd64) machine=x86_64 ;;
+    aarch64 | arm64) machine=aarch64 ;;
     *) fail "no published package for $(uname -m); build from source with: make install" ;;
   esac
 
