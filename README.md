@@ -235,7 +235,7 @@ Actions inherit the current environment plus these overrides:
 | `PACKAGER_NAME`      | Manifest package name                                                 |
 | `PACKAGER_VERSION`   | Manifest package version                                              |
 | `PACKAGER_FORMATS`   | Comma-separated selected formats, including CLI overrides             |
-| `PACKAGER_PLATFORMS` | Comma-separated selected platforms; empty when none are declared       |
+| `PACKAGER_PLATFORMS` | Comma-separated selected platforms; empty when none are declared      |
 | `PACKAGER_PLATFORM`  | Platform being built; empty without one and during post-packaging     |
 | `PACKAGER_ARTIFACTS` | Newline-separated absolute artifact paths; empty during pre-packaging |
 
@@ -267,11 +267,11 @@ Set `repository` to the repository that holds your releases:
 "repository": "OWNER/NAME"
 ```
 
-| Releases on | `repository` |
-|---|---|
-| GitHub | `OWNER/NAME` or `https://github.com/OWNER/NAME` |
-| GitLab | `https://gitlab.com/GROUP/NAME`, subgroups included |
-| Tangled | `https://tangled.org/HANDLE/NAME` |
+| Releases on | `repository`                                        |
+|-------------|-----------------------------------------------------|
+| GitHub      | `OWNER/NAME` or `https://github.com/OWNER/NAME`     |
+| GitLab      | `https://gitlab.com/GROUP/NAME`, subgroups included |
+| Tangled     | `https://tangled.org/HANDLE/NAME`                   |
 
 Self-managed GitLab servers are not supported.
 
