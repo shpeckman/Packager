@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.11.0] - 2026-12-26
+
+### Added
+
+- add self-hosted runner and container steps
+
 ## [0.10.0] - 2026-12-24
 
 ### Added

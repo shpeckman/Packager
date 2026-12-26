@@ -1,4 +1,5 @@
 require "./cancellation"
+require "./process_tree"
 require "../error"
 
 module Packager
@@ -16,6 +17,9 @@ module Packager
 
     # Stands in for "no limit" in `select`.
     private UNLIMITED = 3650.days
+
+    # Time to wait for the end of killed processes.
+    private KILL_PATIENCE = 1.second
 
     record Result, output : String, status : Process::Status
 
@@ -64,10 +68,9 @@ module Packager
       end
     end
 
+    # Kills *process* with its children, which could keep its output open.
     private def self.kill(process : Process) : Nil
-      process.signal(Signal::KILL)
-    rescue RuntimeError
-      # It ended in the meantime.
+      ProcessTree.new(process.pid, grouped: false).stop(Signal::KILL, KILL_PATIENCE)
     end
 
     # Returns `nil` for a successful *status*, otherwise its exit status or signal as text.

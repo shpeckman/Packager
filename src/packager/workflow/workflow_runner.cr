@@ -1,3 +1,4 @@
+require "./container"
 require "./job_log"
 require "./job_runner"
 require "./masker"
@@ -15,7 +16,8 @@ module Packager
     # Steps receive *environment* below the variables of the manifest; a `nil`
     # value removes an inherited variable. Cancelling *cancellation* stops the
     # running steps. Up to *parallel* jobs run at once; with more than one, the
-    # output of each job is written to *stdout* when the job ends.
+    # output of each job is written to *stdout* when the job ends. With
+    # *container*, every step runs in a container.
     def initialize(
       @root : String,
       @manifest : Manifest,
@@ -27,6 +29,7 @@ module Packager
       cancellation : Cancellation = Cancellation.new,
       @parallel : Int32 = 1,
       cache : CacheStore? = nil,
+      @container : Container? = nil,
     )
       raise Error.new("the number of parallel jobs must be at least 1") if @parallel < 1
       @context = JobRunner::Context.new(@root, @manifest, packager, environment, cancellation, cache: cache)
@@ -45,6 +48,18 @@ module Packager
       raise Error.new("secrets not set in the environment: #{missing.join(", ")}") unless missing.empty?
       # A missing command must not stop the run halfway.
       StepProcess.session_leader if pending.any?(&.steps.any?(&.timeout))
+      if container = @container
+        packager = @context.packager if pending.any?(&.steps.any?(&.packager?))
+        container.open(packager, @stderr, @context.cancellation) do |session|
+          @context = @context.copy_with(container: session)
+          run(pending)
+        end
+      else
+        run(pending)
+      end
+    end
+
+    private def run(pending : Array(WorkflowPlan::Job)) : Nil
       buffered = @parallel > 1 && pending.size > 1
       # Jobs left per workflow; a workflow is done once it has no entry.
       unfinished = pending.map(&.name).tally

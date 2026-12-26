@@ -1,28 +1,5 @@
 require "./spec_helper"
 
-private def alive?(pid : Int64) : Bool
-  stat = File.read("/proc/#{pid}/stat")
-  # The state follows the parenthesized program name; a zombie is already dead.
-  stat[(stat.rindex!(')') + 2)..].char_at(0) != 'Z'
-rescue File::Error
-  false
-end
-
-# Creates an executable *command* in *root* that logs its arguments and then runs *body*; returns the environment that selects it.
-private def fake_command(root : String, command : String, body : String) : Hash(String, String)
-  directory = File.join(root, "fake-bin")
-  Dir.mkdir_p(directory)
-  script = File.join(directory, command)
-  File.write(script, "#!/bin/sh\necho \"$*\" >> '#{root}/#{command}.log'\n#{body}\n")
-  File.chmod(script, 0o755)
-  {
-    "PATH"              => "#{directory}:#{ENV["PATH"]}",
-    "GIT_CONFIG_GLOBAL" => "/dev/null",
-    "GIT_CONFIG_SYSTEM" => "/dev/null",
-    "GITHUB_ACTIONS"    => "false",
-  }
-end
-
 private def fake_gh(root : String, body = "exit 0") : Hash(String, String)
   fake_command(root, "gh", body)
 end
@@ -52,34 +29,6 @@ end
 
 private def glab_calls(root : String) : Array(String)
   calls(root, "glab")
-end
-
-private def eventually(limit = 5.seconds, & : -> Bool) : Bool
-  (limit / 20.milliseconds).to_i.times do
-    return true if yield
-    sleep 20.milliseconds
-  end
-  false
-end
-
-# Returns the process ID that a step wrote to *path*.
-private def step_pid(path : String) : Int64
-  written = eventually(20.seconds) { File.exists?(path) && File.read(path).ends_with?('\n') }
-  fail "no step wrote #{path}" unless written
-  File.read(path).to_i64
-end
-
-# Waits for *process*, and kills it when it does not end in time.
-private def finish(process : Process, limit = 20.seconds) : Process::Status
-  finished = Channel(Process::Status).new(1)
-  spawn { finished.send(process.wait) }
-  select
-  when status = finished.receive
-    status
-  when timeout(limit)
-    process.signal(Signal::KILL)
-    fail "the process did not end within #{limit}"
-  end
 end
 
 describe "workflow engine" do
@@ -433,6 +382,46 @@ describe "workflow engine" do
         calls[0].should contain("state=pending")
         calls[1].should contain("state=error")
         calls[1].should contain("description=Interrupted")
+      end
+    end
+
+    it "stops a runner, which tests the interrupted commit again after a restart" do
+      with_project do |root|
+        root = File.realpath(root)
+        temporary = File.join(root, "tmp")
+        Dir.mkdir_p(temporary)
+        project, commit = status_project(root, %(test: {steps: [{run: [sh, -c, "[ -e '#{root}/fast' ] || { echo $$ > '#{root}/pid'; exec sleep 60; }"]}]}))
+        remote = File.join(root, "remote.git")
+        git(root, "init", "--bare", "--quiet", remote)
+        git(project, "remote", "set-url", "origin", remote)
+        git(project, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        git(project, "remote", "set-url", "--push", "origin", "git@github.com:acme/demo.git")
+        environment = quiet.merge(fake_gh(root)).merge({
+          "TMPDIR"         => temporary,
+          "XDG_STATE_HOME" => File.join(root, "state"),
+          "XDG_CACHE_HOME" => File.join(root, "cache"),
+        })
+        command = ["runner", "watch", "--remote", "origin", "--branch", "main", "--status", "test", project]
+        states = -> { Dir.glob(File.join(root, "state/packager/runners/*.json")) }
+
+        process = Process.new(program, command, env: environment)
+        pid = step_pid(File.join(root, "pid"))
+        process.signal(Signal::TERM)
+        finish(process).exit_code.should eq(143)
+        alive?(pid).should be_false
+        Dir.children(temporary).should be_empty
+        git(project, "worktree", "list").lines.size.should eq(1)
+        states.call.should be_empty
+        gh_calls(root).last.should contain("description=Interrupted")
+
+        File.touch(File.join(root, "fast"))
+        process = Process.new(program, command, env: environment)
+        eventually(20.seconds) { states.call.any? { |path| File.read(path).includes?(commit) } }.should be_true
+        # It is waiting for the next look at the remote now.
+        process.signal(Signal::TERM)
+        finish(process).exit_code.should eq(143)
+        gh_calls(root).last.should contain("state=success")
+        git(project, "worktree", "list").lines.size.should eq(1)
       end
     end
   end

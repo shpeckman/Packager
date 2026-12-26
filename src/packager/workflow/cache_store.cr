@@ -66,8 +66,10 @@ module Packager
     end
 
     # *project* is the directory of the project inside a clean checkout, and
-    # *manifest* the path of its manifest from there.
-    def initialize(@project : String, @manifest : String, @stderr : IO)
+    # *manifest* the path of its manifest from there. *tree* is the top directory
+    # of that checkout. With *image*, entries are only shared between runs in
+    # containers of the same image.
+    def initialize(@project : String, @manifest : String, @stderr : IO, @tree : String? = nil, @image : String? = nil)
     end
 
     # Returns the entry for the current contents of the key files.
@@ -76,14 +78,14 @@ module Packager
     def entry(workflow : String, leg : Matrix::Leg, cache : Workflow::Cache) : Entry
       cache.directories.each { |directory| reject_committed!(directory) }
       group = digest([FORMAT] + identity + [@manifest, workflow] + leg.to_a.sort.flat_map(&.to_a))[0, 16]
-      parts = [group, machine, cache.directories.size.to_s] + cache.directories
+      parts = [group, machine] + container + [cache.directories.size.to_s] + cache.directories
       cache.key.each { |path| parts << path << checksum(path) }
       Entry.new(@project, "#{group}-#{digest(parts)}", cache.directories, @stderr)
     end
 
     # Restoring over committed files would test something else than the commit.
     private def reject_committed!(directory : String) : Nil
-      return if Git.run(@project, "--literal-pathspecs", "ls-files", "-z", "--", directory).empty?
+      return if git("--literal-pathspecs", "ls-files", "-z", "--", directory).empty?
       raise Error.new("directory #{directory} contains committed files")
     end
 
@@ -97,9 +99,23 @@ module Packager
 
     # The checkout has a new path in every run, its repository has not.
     private def identity : Array(String)
-      common = Git.run(@project, "rev-parse", "--git-common-dir").chomp
-      prefix = Git.run(@project, "rev-parse", "--show-prefix").chomp
+      common = git("rev-parse", "--git-common-dir").chomp
+      prefix = git("rev-parse", "--show-prefix").chomp
       [File.realpath(File.expand_path(common, @project)), prefix]
+    end
+
+    # Without a container the key is the same as before there were any.
+    private def container : Array(String)
+      @image.try { |image| ["container", image] } || [] of String
+    end
+
+    # Names the repository, because a step may have created another one in the project.
+    private def git(*arguments : String) : String
+      if tree = @tree
+        Git.run(@project, "--git-dir=#{File.join(tree, ".git")}", "--work-tree=#{tree}", *arguments)
+      else
+        Git.run(@project, *arguments)
+      end
     end
 
     private def machine : String

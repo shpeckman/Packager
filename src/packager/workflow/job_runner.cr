@@ -1,6 +1,7 @@
 require "./cache_store"
 require "../system/cancellation"
 require "../system/command"
+require "./container"
 require "../error"
 require "./export_file"
 require "../ci/reporter"
@@ -23,7 +24,8 @@ module Packager
       environment : Hash(String, String?),
       cancellation : Cancellation,
       masker : Masker = Masker.new([] of String),
-      cache : CacheStore? = nil
+      cache : CacheStore? = nil,
+      container : Container::Session? = nil
 
     @reporter : Reporter?
 
@@ -50,7 +52,10 @@ module Packager
       end
       failure = ExportFile.open(@output.stderr) { |exports| run_steps(exports) }
       return failure if failure
-      save(entry) if entry
+      if entry && cache
+        @context.container.try(&.reclaim(cache.directories.map { |directory| File.join(@context.root, directory) }))
+        save(entry)
+      end
       output_failure
     ensure
       @output.close
@@ -167,12 +172,7 @@ module Packager
       directory = step.directory.try { |path| File.join(@context.root, path) } || @context.root
       # Checked per step because an earlier step may create the directory.
       return "#{position} directory not found: #{directory}" unless Dir.exists?(directory)
-      command = step.run
-      command = [@context.packager] + command[1..] if command.first == "packager"
-      failure = StepProcess.run(
-        command, directory, environment(step, exports), @output,
-        step.timeout.try(&.seconds), @context.cancellation
-      )
+      failure = execute(step, directory, exports)
       failure = "#{position} #{failure}: #{display(step)}" if failure
       # A failed step exports too, so that later cleanup steps see its variables.
       begin
@@ -183,6 +183,23 @@ module Packager
       failure
     rescue ex : IO::Error
       "could not run #{position}: #{display(step)}: #{reason(ex)}"
+    end
+
+    private def execute(step : Workflow::Step, directory : String, exports : ExportFile) : String?
+      environment = environment(step, exports)
+      limit = step.timeout.try(&.seconds)
+      if container = @context.container
+        container.run(
+          command(step, Container::EXECUTABLE), directory, environment, @job.workflow.secrets,
+          exports.path, @output, limit, @context.cancellation
+        )
+      else
+        StepProcess.run(command(step, @context.packager), directory, environment, @output, limit, @context.cancellation)
+      end
+    end
+
+    private def command(step : Workflow::Step, packager : String) : Array(String)
+      step.packager? ? [packager] + step.run[1..] : step.run
     end
 
     private def environment(step : Workflow::Step, exports : ExportFile) : Hash(String, String?)
