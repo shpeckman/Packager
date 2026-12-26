@@ -1,0 +1,92 @@
+# Commands
+
+Validate the manifest without building or running actions:
+
+```sh
+packager check
+packager check --json
+```
+
+Build all manifest formats:
+
+```sh
+packager build
+```
+
+Build selected formats and choose output location:
+
+```sh
+packager build --format tar.gz --format run --output build/packages
+packager build -f tar.gz,zip
+packager build --platform aarch64
+```
+
+Use an alternate manifest:
+
+```sh
+packager build --config packaging/release.json
+packager build --config packager.yml
+```
+
+List the built artifacts as JSON:
+
+```sh
+packager build --json
+```
+
+The document holds `name`, `version`, and `artifacts` with `format`, `path`, `bytes`, `sha256`, and, if the manifest declares platforms, `platform`. If the build wrote `install.sh`, it also holds `install_script` and `install_command`. Action output and logs go to standard error.
+
+Run a workflow from the manifest:
+
+```sh
+packager run --list
+packager run test
+packager run test path/to/project --config packager.yml
+packager run test --clean
+packager run test --revision v1.0.0
+packager run test --jobs 4
+packager run test --clean --status
+packager run test --clean --container IMAGE
+packager hook install test
+packager hook uninstall
+packager timer install test --schedule daily
+packager timer list
+packager timer uninstall test
+packager runner install test --branch main
+packager runner list
+packager runner uninstall test
+```
+
+Add `--json` to `packager run --list`, `packager timer list`, or `packager runner list` for a machine-readable array.
+
+Export the manifest schema:
+
+```sh
+packager schema --output packager.schema.json
+```
+
+Print the embedded agent skill document from any working directory:
+
+```sh
+packager skill
+```
+
+Inspect archive contents:
+
+```sh
+packager inspect dist/my-app-1.2.0.tar.gz
+packager inspect dist/my-app-1.2.0.zip --json
+packager inspect dist/my-app-1.2.0.run
+```
+
+Use `--json` for machine-readable artifact metadata and entries.
+
+Verify archive integrity and its checksum sidecar when present:
+
+```sh
+packager verify dist/my-app-1.2.0.tar.gz
+packager verify dist/my-app-1.2.0.tar.gz --require-checksum
+packager verify dist/*.tar.gz dist/*.zip dist/*.run
+```
+
+`--require-checksum` makes a missing sidecar a verification failure for CI and release checks. With several artifacts, every one is checked and all failures are reported.

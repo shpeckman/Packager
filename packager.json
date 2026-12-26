@@ -31,6 +31,10 @@
         "destination": "share/doc/packager/README.md"
       },
       {
+        "source": "guides",
+        "destination": "share/doc/packager/guides"
+      },
+      {
         "source": "LICENSE",
         "destination": "share/doc/packager/LICENSE"
       }

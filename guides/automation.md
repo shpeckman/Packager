@@ -1,0 +1,59 @@
+# Run workflows automatically
+
+## Push hook
+
+`packager hook install` runs a workflow before every `git push` from this repository:
+
+```sh
+packager hook install test --jobs 4 --status
+```
+
+- The newest commit of each pushed branch or tag is tested in a clean checkout, not every commit in between. A failed workflow stops the push. Deleted branches and tags are skipped.
+- With `--status`, a background process waits up to about ten minutes for the commits to appear on GitHub or GitLab and then marks the tested ones as passed. Problems are logged to `packager-status.log` in the Git directory. A stopped push sends no status, because the server does not have the commit.
+- The hook stores the path of the `packager` executable and the given options. Run the command again to change them. `packager hook uninstall` removes the hook.
+- Both commands leave a `pre-push` hook alone that Packager did not install or that was changed since. Hook directories shared through the global or system Git configuration are refused.
+- `git push --no-verify` skips the hook, so it does not replace checks that the server enforces.
+
+## Timers
+
+`packager timer install` runs a workflow on a schedule, with a systemd user timer:
+
+```sh
+packager timer install test --schedule daily
+packager timer install test path/to/project --schedule 'Mon..Fri 09:00' --clean --status
+packager timer list
+packager timer uninstall test path/to/project
+```
+
+- `--schedule` takes a systemd calendar expression. `systemd-analyze calendar 'Mon..Fri 09:00'` shows when one runs next. Runs may start up to a minute late.
+- `--config`, `--clean`, `--revision`, `--jobs`, `--container`, and `--status` work as in `packager run`. Without `--clean` or `--revision` the workflow runs in the project directory as it is at that time.
+- Each workflow of a project has at most one timer. Installing it again replaces the schedule and the options.
+- A run that was missed while the computer was off is caught up once. A run that is due while the previous one is still going starts when that one ends.
+- Steps get the `PATH` of the shell that installed the timer, but no other variables of that shell. Install the timer again after moving `packager` or changing `PATH`.
+- The timer belongs to the path of the project. Before or after moving a project, run `packager timer uninstall` with the old path, then install the timer for the new one. The new unit has another name, so secrets have to be added again. `packager timer list` points out timers whose project is missing.
+- Pass secrets with `systemctl --user edit UNIT.service`, where `UNIT.timer` is the unit that `packager timer list` shows. Add a `[Service]` section with `EnvironmentFile=/path/to/file`, and make that file readable only by you. `timer uninstall` keeps this addition.
+- `journalctl --user -u UNIT.service` shows the output.
+- User timers run only while you are logged in, unless you enable lingering with `loginctl enable-linger`.
+- Unit files that were changed after their installation are neither replaced nor removed.
+
+## Runner
+
+A runner tests every new commit on the branches of a remote, wherever it was pushed from. It is a systemd user service that asks the remote for new commits, so it needs neither an open port nor a webhook:
+
+```sh
+packager runner install test --branch main --status
+packager runner list
+packager runner uninstall test
+```
+
+- `--branch` can be given more than once. Without it, the runner watches the default branch of the remote. `--remote` names the remote, `origin` by default.
+- `--interval SECONDS` sets how often the runner asks, 60 by default and at least 10. While the remote cannot be reached, it asks less often, at most five minutes apart.
+- Each run uses a clean checkout of the commit, as `--revision` does. Your branches and working tree stay as they are.
+- When several commits arrive between two checks, only the newest one of each branch is tested. A commit that failed is not tested again, a run that was interrupted is.
+- `--status` sets the result as a commit status on GitHub or gitlab.com. `--jobs`, `--config`, and `--container` work as in `packager run`.
+- Steps run with your permissions, unless [`--container`](workflows.md#containers) isolates them. Watch only branches that people you trust can push to. Pull requests from forks are never tested.
+- There is at most one runner per workflow and project. Installing it again replaces it. Reinstall it after moving the project.
+- The service uses the `PATH` of the shell that installed it. Pass secrets with `systemctl --user edit UNIT.service` and an `EnvironmentFile=` line.
+- `journalctl --user -u UNIT.service` shows the output. `packager runner list` shows the unit and the last result of each branch.
+- User services stop when you log out, unless you run `loginctl enable-linger`.
+- This is not a GitHub Actions runner: it runs the workflows of `packager.json`, not those in `.github/workflows`.
