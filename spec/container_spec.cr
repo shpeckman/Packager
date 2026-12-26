@@ -26,6 +26,12 @@ private PODMAN = <<-'SH'
   esac
   SH
 
+# Stands in for Packager, whose own libraries an image may lack.
+private EXECUTABLE = <<-'SH'
+  #!/bin/sh
+  echo "$0 got $*"
+  SH
+
 private SYSTEMCTL = <<-'SH'
   if test "$2" = show; then echo ActiveState=active; fi
   SH
@@ -80,6 +86,21 @@ private class ContainerProject
 
   def run(image = IMAGE) : {Int32, String, String}
     cli("run", "test", path, "--clean", "--container", image)
+  end
+
+  # Runs the workflow with a script in place of the packager executable.
+  def run_with_script : {Int32, String, String}
+    script = File.join(root, "packager-script")
+    File.write(script, EXECUTABLE)
+    File.chmod(script, 0o755)
+    output = IO::Memory.new
+    errors = IO::Memory.new
+    status = 0
+    with_environment(environment.merge({"GITHUB_ACTIONS" => "false", "GITLAB_CI" => "false"})) do
+      arguments = ["run", "test", path, "--clean", "--container", IMAGE]
+      status = Packager::CLI.new(arguments, output, errors, IO::Memory.new, script).run
+    end
+    {status, output.to_s, errors.to_s}
   end
 
   def leftovers : Array(String)
@@ -195,6 +216,20 @@ describe "--container" do
         (output + errors).should contain("cache: restored")
       end
     end
+
+    it "mounts packager only for workflows with a packager step" do
+      with_fake_podman(%(test: {steps: [{run: [packager, list, --json]}]})) do |project|
+        project.run_with_script[0].should eq(0)
+        call = project.calls.find!(&.starts_with?("run "))
+        call.should match(/"target=\/usr\/local\/bin\/packager",readonly/)
+        call.should_not contain(File.join(project.root, "packager-script"))
+        call.should end_with(" #{IMAGE} /usr/local/bin/packager list --json")
+      end
+      with_fake_podman do |project|
+        project.run_with_script[0].should eq(0)
+        project.calls.join('\n').should_not contain("/usr/local/bin/packager")
+      end
+    end
   end
 
   describe "options" do
@@ -286,6 +321,20 @@ describe "--container" do
         fail(output + errors) unless status == 0
         (output + errors).should contain("token ***")
         (output + errors).should_not contain("hunter2")
+      end
+    end
+
+    it_in_container "runs packager, which steps cannot change" do
+      with_container_project(<<-'YAML') do |project|
+        test:
+          steps:
+            - run: [packager, list, --json]
+            - run: [sh, -c, '! echo x >> /usr/local/bin/packager']
+        YAML
+        status, output, errors = project.run_with_script
+        fail(output + errors) unless status == 0
+        (output + errors).should contain("/usr/local/bin/packager got list --json")
+        File.read(File.join(project.root, "packager-script")).should eq(EXECUTABLE)
       end
     end
 

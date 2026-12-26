@@ -499,7 +499,7 @@ packager runner install test --container docker.io/library/debian:stable-slim
 - Steps are root in the container, which is your user outside of it. Do not run Packager itself as root: root in the container is then root on your machine.
 - Steps can use the network.
 - A missing image is pulled. An existing one is never updated; run `podman pull IMAGE` for that.
-- A step that starts with `packager` uses the running Packager. The image must contain the libraries it needs.
+- A step that starts with `packager` uses the running Packager. The image must contain the libraries it needs in a recent enough version, such as a glibc at least as new as the one Packager was built with.
 
 #### Push hook
 
