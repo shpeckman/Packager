@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.12.0] - 2026-12-26
+
+### Added
+
+- add agent plugin for claude code and pi
+- offer agent plugins in the installer
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

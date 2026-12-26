@@ -1,6 +1,6 @@
 {
   "name": "packager",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Build, test and package projects with Packager: a panel, live runs, tools and commands",
   "author": {
     "name": "Packager contributors"

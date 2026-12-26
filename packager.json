@@ -1,6 +1,6 @@
 {
   "name": "Packager",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Packager builds language-neutral Linux project packages from a JSON manifest.",
   "license": "MIT",
   "formats": [
@@ -29,6 +29,10 @@
       {
         "source": "README.md",
         "destination": "share/doc/packager/README.md"
+      },
+      {
+        "source": "guides",
+        "destination": "share/doc/packager/guides"
       },
       {
         "source": "LICENSE",
