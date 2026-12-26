@@ -1,0 +1,24 @@
+---
+name: help
+description: Show the packager plugin's commands
+---
+Reply with exactly the help text below in one `text` code block, and nothing else.
+
+```text
+packager: build, test and package the project from its manifest
+
+PROJECT
+  /packager:panel            open or close the panel: workflows, builds, timers, runners
+  /packager:check            validate the manifest and list what it defines
+  /packager:init [PROJECT]   create a manifest that fits the project
+
+RUNS (one at a time, output in the panel)
+  /packager:run              list the workflows
+  /packager:run NAME         run a workflow; --clean uses a checkout of the last commit
+  /packager:build            build all formats
+  /packager:ci               build and verify
+  /packager:stop             stop the active run
+
+The agent has the same abilities as tools. A manifest is checked after every edit.
+Push hooks, timers and runners are installed only when you ask for them.
+```

@@ -1,0 +1,14 @@
+{
+  "name": "packager",
+  "owner": {
+    "name": "Packager contributors"
+  },
+  "description": "Build, test and package projects with Packager",
+  "plugins": [
+    {
+      "name": "packager",
+      "source": "./plugin",
+      "description": "Build, test and package projects with Packager: a panel, live runs, tools and commands"
+    }
+  ]
+}

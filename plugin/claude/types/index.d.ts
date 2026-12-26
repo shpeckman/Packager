@@ -1,0 +1,98 @@
+/** What `packager check --json` prints; `path` is the manifest file. */
+export type Manifest = {
+  path: string
+  name: string
+  version: string
+  description: string
+  formats: string[]
+  platforms: string[]
+  repository: string | null
+}
+
+export type WorkflowStep = { name: string; run: string[] }
+
+/** One entry of `packager run --list --json`. */
+export type Workflow = {
+  name: string
+  description: string
+  needs: string[]
+  matrix: Record<string, string[]>
+  secrets: string[]
+  steps: WorkflowStep[]
+}
+
+/** One entry of `packager timer list --json`; `missing` marks a project folder that is gone. */
+export type Timer = {
+  unit: string
+  workflow: string
+  project: string
+  missing: boolean
+  schedule: string
+  next_run: string | null
+  last_run: 'unknown' | 'running' | 'passed' | 'failed'
+  changed: boolean
+}
+
+export type RunnerRun = { commit: string; result: 'passed' | 'failed'; finished: string }
+
+/** One entry of `packager runner list --json`; `runs` maps a branch to its last run. */
+export type Runner = {
+  unit: string
+  workflow: string
+  project: string
+  missing: boolean
+  remote: string
+  branches: string[]
+  active: boolean
+  runs: Record<string, RunnerRun>
+  changed: boolean
+}
+
+/**
+ * A folder as Packager sees it. `unavailable` means that the binary is missing or too old,
+ * `broken` that the manifest is invalid. `problem` in `ready` tells why timers or runners
+ * could not be listed, and is empty otherwise.
+ */
+export type Project =
+  | { state: 'none' }
+  | { state: 'unavailable'; problem: string }
+  | { state: 'broken'; problem: string }
+  | {
+      state: 'ready'
+      manifest: Manifest
+      workflows: Workflow[]
+      timers: Timer[]
+      runners: Runner[]
+      problem: string
+    }
+
+export type RunStatus = 'running' | 'stopping' | 'passed' | 'failed' | 'stopped'
+
+/** One Packager run with the end of its output. Times are milliseconds since the epoch. */
+export type Run = {
+  id: number
+  title: string
+  args: string[]
+  cwd: string
+  status: RunStatus
+  startedAt: number
+  endedAt: number | null
+  /** Complete lines, oldest first; `dropped` counts the older ones that were let go. */
+  lines: string[]
+  dropped: number
+  /** The unfinished last line of each stream. */
+  partial: { stdout: string; stderr: string }
+}
+
+/** What the panel shows: the project's folder, whether runs use a clean checkout, and the last run. */
+export type PanelView = { cwd: string; clean: boolean }
+
+declare module 'claude-code' {
+  interface PluginState {
+    packager: {
+      project: Shaped<Project>
+      run: Shaped<Run | null>
+      view: Shaped<PanelView>
+    }
+  }
+}

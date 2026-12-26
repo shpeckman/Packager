@@ -353,6 +353,7 @@ describe "timers" do
   it "lists the timers with their runs" do
     with_timers do |project|
       project.cli("timer", "list")[1].should eq("no timers are installed\n")
+      project.cli("timer", "list", "--json")[1].should eq("[]\n")
       project.install("--schedule", "daily")
       {
         {"Fri 2027-01-01 00:00:00 UTC", "inactive", "success", "0", ""} => {"Fri 2027-01-01 00:00:00 UTC", "unknown"},
@@ -371,6 +372,13 @@ describe "timers" do
             unit      #{File.basename(project.units(".timer").first)}
 
           TEXT
+
+        timer = JSON.parse(project.cli("timer", "list", "--json")[1])[0]
+        timer["workflow"].should eq("test")
+        timer["project"].should eq(project.path)
+        timer["schedule"].should eq("daily")
+        timer["last_run"].should eq(last_run)
+        timer["missing"].should eq(false)
       end
     end
   end

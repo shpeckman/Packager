@@ -1,3 +1,3 @@
 module Packager
-  SKILL = {{ read_file("SKILL.md") }}
+  SKILL = {{ read_file("plugin/skills/packager/SKILL.md") }}
 end

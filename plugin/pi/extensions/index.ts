@@ -1,0 +1,291 @@
+// Packager in pi: a panel, live runs, tools for the model and a check after manifest edits.
+
+import { readFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
+
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { Box, Text, type OverlayHandle } from "@earendil-works/pi-tui";
+
+import { actionArgs, type Action, type PanelView } from "../../shared/panel";
+import { BINARY, describe, errorOf, folderOf, isManifest, messageOf, readProject, type Output, type Project } from "../../shared/packager";
+import { fixPrompt, isActive, lastLine, report, summary, type Run } from "../../shared/run";
+import { argsFor, TOOLS, type ToolSpec } from "../../shared/tools";
+import { PackagerPanel, SHORTCUT } from "./panel";
+import { Runs } from "./runs";
+
+const NAME = "packager";
+const READ_TIMEOUT = 30_000;
+// How long a closing session waits for Packager to remove its checkouts and containers.
+const CLEANUP_TIMEOUT = 10_000;
+
+// These need a shell, so the prompt template hands them to the agent.
+const NEEDS_SHELL = /["'\\$`]/;
+const PRINTING = new Set(["--list", "--dry-run", "--help", "-h", "--json"]);
+
+const readText = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+
+function card(text: string, theme: Theme): Box {
+	const box = new Box(1, 1, (line) => theme.bg("customMessageBg", line));
+	box.addChild(new Text(text, 0, 0));
+	return box;
+}
+
+const answer = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: {}, isError });
+
+export default function packager(pi: ExtensionAPI): void {
+	const ended = new AbortController();
+	let context: ExtensionContext | undefined;
+	let project: Project = { state: "none" };
+	let view: PanelView = { cwd: "", clean: false };
+	let hasManifest = false;
+	let loaded: Promise<void> = Promise.resolve();
+	let reads = 0;
+	let status: Run["status"] | undefined;
+	let panel: PackagerPanel | undefined;
+	let handle: OverlayHandle | undefined;
+	let closePanel: (() => void) | undefined;
+	let redraw: (() => void) | undefined;
+
+	const runs = new Runs((run) => {
+		redraw?.();
+		if (run.status === status || ended.signal.aborted) return;
+		status = run.status;
+		const ui = context?.ui;
+		// Typed as boolean, because the guard would leave no type for a finished run.
+		const active: boolean = isActive(run);
+		ui?.setStatus(NAME, active ? `${summary(run)} (${SHORTCUT})` : undefined);
+		if (active) return;
+		ui?.notify(summary(run), run.status === "failed" ? "error" : "info");
+		void refresh();
+	});
+
+	async function read(args: readonly string[], cwd: string, signal: AbortSignal = ended.signal): Promise<Output> {
+		const { code, stdout, stderr } = await pi.exec(BINARY, [...args], { cwd, timeout: READ_TIMEOUT, signal });
+		// pi reports a program that it cannot start as one that failed.
+		if (code !== 0 && /^spawn \S+ E[A-Z]+/.test(stderr)) throw new Error(stderr.trim());
+		return { exitCode: code, stdout, stderr };
+	}
+
+	async function refresh(): Promise<void> {
+		const { cwd } = view;
+		const turn = ++reads;
+		const next = await readProject((args) => read(args, cwd), cwd);
+		if (turn !== reads || ended.signal.aborted) return;
+		project = next;
+		redraw?.();
+	}
+
+	function act(action: Action): void {
+		if (action.kind === "clean") {
+			view = { ...view, clean: !view.clean };
+		} else if (action.kind === "stop") {
+			runs.stop();
+		} else if (action.kind === "fix") {
+			if (runs.current !== null) pi.sendUserMessage(fixPrompt(runs.current), { deliverAs: "followUp" });
+			focus(false);
+		} else {
+			const started = runs.launch(actionArgs(action, view) ?? [], view.cwd);
+			if ("problem" in started) context?.ui.notify(started.problem, "warning");
+		}
+		redraw?.();
+	}
+
+	function focus(isFocused: boolean): void {
+		if (panel === undefined || handle === undefined) return;
+		panel.isFocused = isFocused;
+		if (isFocused) handle.focus();
+		else handle.unfocus();
+		redraw?.();
+	}
+
+	function openPanel(ctx: ExtensionContext): void {
+		void refresh();
+		void ctx.ui
+			.custom<void>(
+				(tui, theme, keys, done) => {
+					closePanel = () => done();
+					redraw = () => tui.requestRender();
+					panel = new PackagerPanel(tui, theme, keys, () => ({ project, run: runs.current, view }), {
+						act,
+						refresh: () => void refresh(),
+						focusChat: () => focus(false),
+						close: () => done(),
+					});
+					return panel;
+				},
+				{
+					overlay: true,
+					overlayOptions: { anchor: "top-right", width: "50%", minWidth: 60, margin: 1 },
+					onHandle: (opened) => (handle = opened),
+				},
+			)
+			.finally(() => {
+				panel = handle = closePanel = redraw = undefined;
+			});
+	}
+
+	/** Opens the panel, or closes it. The shortcut first gives an unfocused panel the keyboard. */
+	function togglePanel(ctx: ExtensionContext, isCommand: boolean): void {
+		if (panel === undefined) openPanel(ctx);
+		else if (isCommand || panel.isFocused) closePanel?.();
+		else focus(true);
+	}
+
+	function show(text: string): void {
+		pi.sendMessage({ customType: NAME, content: text, display: true }, { triggerTurn: false });
+	}
+
+	async function print(args: readonly string[]): Promise<void> {
+		let text: string;
+		try {
+			const output = await read(args, view.cwd);
+			text = output.exitCode === 0 ? output.stdout.trimEnd() : errorOf(output);
+		} catch (error) {
+			text = messageOf(error);
+		}
+		if (!ended.signal.aborted) show(text);
+	}
+
+	async function showProject(): Promise<void> {
+		await refresh();
+		if (!ended.signal.aborted) show(describe(project));
+	}
+
+	/** Carries out `/packager:NAME ARGUMENTS`. Returns false to leave it to the prompt template. */
+	async function command(name: string, text: string, ctx: ExtensionContext): Promise<boolean> {
+		if (NEEDS_SHELL.test(text)) return false;
+		const words = text.split(/\s+/).filter((word) => word !== "");
+		switch (name) {
+			case "help": {
+				const help = /```text\n([\s\S]*?)\n```/.exec(readText("../commands/packager:help.md"))?.[1];
+				if (help === undefined) return false;
+				pi.appendEntry(NAME, { text: help });
+				return true;
+			}
+			case "panel":
+				if (ctx.mode === "tui") togglePanel(ctx, true);
+				else await showProject();
+				return true;
+			case "check":
+				if (words.length === 0) await showProject();
+				else await print(["check", ...words]);
+				return true;
+			case "stop":
+				ctx.ui.notify(runs.stop() ? "Stopping. Packager cleans up first." : "Nothing is running.", "info");
+				return true;
+			case "run":
+			case "build":
+			case "ci": {
+				const args = name === "run" && words.length === 0 ? ["run", "--list"] : [name, ...words];
+				if (args.some((word) => PRINTING.has(word))) {
+					await print(args);
+					return true;
+				}
+				const started = runs.launch(args, view.cwd);
+				if ("problem" in started) ctx.ui.notify(started.problem, "warning");
+				else ctx.ui.notify(`Started packager ${args.join(" ")}. ${SHORTCUT} shows the output, /packager:stop ends it.`, "info");
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	async function runTool(args: readonly string[], cwd: string, signal: AbortSignal | undefined, onOutput: (run: Run) => void) {
+		if (signal?.aborted) return answer("the call was cancelled before the run started", true);
+		const started = runs.launch(args, cwd);
+		if ("problem" in started) return answer(started.problem, true);
+
+		const stop = () => void runs.stop();
+		signal?.addEventListener("abort", stop, { once: true });
+		const timer = setInterval(() => runs.current !== null && onOutput(runs.current), 500);
+		try {
+			const run = await started.done;
+			return answer(report(run), run.status !== "passed");
+		} finally {
+			clearInterval(timer);
+			signal?.removeEventListener("abort", stop);
+		}
+	}
+
+	function addTool(tool: ToolSpec): void {
+		pi.registerTool({
+			name: `${NAME}_${tool.name}`,
+			label: tool.title,
+			description: tool.description,
+			promptSnippet: tool.description.split(". ", 1)[0] ?? tool.title,
+			// Plain JSON Schema, which is what pi's schema type stands for.
+			parameters: tool.schema as never,
+			annotations: { readOnlyHint: !tool.isRun },
+			renderCall(params, theme) {
+				const made = argsFor(tool, params as Record<string, unknown>, ".");
+				const text = "args" in made ? `${NAME} ${made.args.join(" ")}` : `${NAME} ${tool.name}`;
+				return new Text(theme.bold(text), 0, 0);
+			},
+			async execute(_id, params, signal, onUpdate, ctx) {
+				const made = argsFor(tool, params as Record<string, unknown>, ctx.cwd);
+				if ("problem" in made) return answer(made.problem, true);
+				if (tool.isRun) {
+					return runTool(made.args, ctx.cwd, signal, (run) => onUpdate?.(answer(`${summary(run)}\n${lastLine(run)}`)));
+				}
+				try {
+					const output = await read(made.args, ctx.cwd, signal);
+					return output.exitCode === 0 ? answer(output.stdout.trimEnd()) : answer(errorOf(output), true);
+				} catch (error) {
+					return answer(messageOf(error), true);
+				}
+			},
+		});
+	}
+
+	for (const tool of TOOLS) addTool(tool);
+
+	pi.registerMessageRenderer(NAME, (message, _options, theme) => card(String(message.content), theme));
+	pi.registerEntryRenderer<{ text: string }>(NAME, (entry, _options, theme) => card(entry.data?.text ?? "", theme));
+	pi.registerShortcut(SHORTCUT, {
+		description: "Open, focus or close the Packager panel",
+		handler: (ctx) => togglePanel(ctx, false),
+	});
+
+	pi.on("session_start", async (_event, ctx) => {
+		context = ctx;
+		view = { cwd: ctx.cwd, clean: false };
+		loaded = refresh().then(() => {
+			hasManifest = project.state === "ready" || project.state === "broken";
+		});
+	});
+
+	pi.on("session_shutdown", async () => {
+		ended.abort();
+		closePanel?.();
+		await runs.end(CLEANUP_TIMEOUT);
+	});
+
+	pi.on("before_agent_start", async (event) => {
+		await loaded;
+		if (hasManifest) event.systemPromptOptions.sections[NAME] = readText("../rules.md");
+	});
+
+	pi.on("input", async (event, ctx) => {
+		const [, name, text] = /^\/packager:([a-z]+)(?:\s+([\s\S]*))?$/.exec(event.text.trim()) ?? [];
+		if (name === undefined || event.source === "extension" || !ctx.hasUI) return { action: "continue" };
+		return { action: (await command(name, text ?? "", ctx)) ? "handled" : "continue" };
+	});
+
+	pi.on("tool_result", async (event, ctx) => {
+		if ((event.toolName !== "edit" && event.toolName !== "write") || event.isError) return undefined;
+		const given = event.input["path"];
+		if (typeof given !== "string" || !isManifest(given)) return undefined;
+
+		const path = resolve(ctx.cwd, given);
+		let problem: string | undefined;
+		try {
+			const output = await read(["check", folderOf(path), "--config", basename(path)], ctx.cwd);
+			if (output.exitCode !== 0) problem = `packager check rejects ${path}: ${errorOf(output)}`;
+		} catch (error) {
+			problem = `packager check did not run: ${messageOf(error)}`;
+		}
+		void refresh();
+		return problem === undefined ? undefined : { content: [...event.content, { type: "text", text: problem }] };
+	});
+}

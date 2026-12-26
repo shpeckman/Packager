@@ -8,19 +8,19 @@ module Packager
 
     Usage:
       packager init [PROJECT] [--name NAME] [--version VERSION] [--[no-]interactive] [--force]
-      packager check [PROJECT] [--config PATH]
+      packager check [PROJECT] [--config PATH] [--json]
       packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--platform PLATFORM] [--json]
       packager ci [PROJECT] [--tag TAG] [--reproducible] [BUILD OPTIONS]
       packager run NAME [PROJECT] [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N] [--container IMAGE] [--status]
-      packager run --list [PROJECT] [--config PATH]
+      packager run --list [PROJECT] [--config PATH] [--json]
       packager hook install NAME [PROJECT] [--config PATH] [--jobs N] [--container IMAGE] [--status]
       packager hook uninstall [PROJECT]
       packager timer install NAME [PROJECT] --schedule WHEN [--config PATH] [--clean] [--revision REV] [--jobs N] [--container IMAGE] [--status]
       packager timer uninstall NAME [PROJECT]
-      packager timer list
+      packager timer list [--json]
       packager runner install NAME [PROJECT] [--branch BRANCH]... [--remote REMOTE] [--interval SECONDS] [--config PATH] [--jobs N] [--container IMAGE] [--status]
       packager runner uninstall NAME [PROJECT]
-      packager runner list
+      packager runner list [--json]
       packager schema [--output PATH]
       packager skill
       packager inspect ARTIFACT [--json]
@@ -94,6 +94,7 @@ module Packager
     # Options of the commands that run a workflow.
     private class RunSettings
       getter? list = false
+      getter? json = false
       getter? dry_run = false
       getter? help = false
       getter? status = false
@@ -107,6 +108,7 @@ module Packager
       # Registers the options of the run command.
       def register(options : OptionParser) : Nil
         options.on("--list", "List the workflows in the manifest") { @list = true }
+        options.on("--json", "With --list, write machine-readable JSON") { @json = true }
         options.on("--dry-run", "Show the steps without running them") { @dry_run = true }
         register_unattended(options)
       end
@@ -394,10 +396,12 @@ module Packager
 
     private def check(args : Array(String)) : Nil
       config : String? = nil
+      json = false
       help = false
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager check [PROJECT] [--config PATH]"
+        options.banner = "Usage: packager check [PROJECT] [--config PATH] [--json]"
         options.on("--config PATH", "Manifest path relative to the project") { |value| config = value }
+        options.on("--json", "Write machine-readable JSON") { json = true }
         options.on("-h", "--help", "Show this help") { help = true }
       end
       parser.parse(args)
@@ -407,6 +411,8 @@ module Packager
       end
       raise Error.new("check accepts at most one project directory") if args.size > 1
       builder = Builder.new(args[0]? || ".", config, stdout: @stdout, stderr: @stderr)
+      return @stdout.puts(check_json(builder)) if json
+
       @stdout.puts("valid: #{builder.config_path}")
       @stdout.puts("package: #{builder.manifest.name} #{builder.manifest.version}")
       @stdout.puts("formats: #{builder.formats.join(", ")}")
@@ -479,6 +485,7 @@ module Packager
         raise Error.new("run requires a workflow name; use packager run --list to see the available workflows") unless settings.list? || name
         raise Error.new("run accepts at most one project directory") if args.size > 1
         project = args[0]? || "."
+        raise Error.new("--json requires --list") if settings.json? && !settings.list?
         if settings.status? && (settings.list? || settings.dry_run?)
           raise Error.new("--status cannot be combined with --list or --dry-run")
         end
@@ -496,14 +503,16 @@ module Packager
                 runner.run(name)
               end
             else
-              list_workflows(workspace.builder.manifest.workflows)
+              list_workflows(workspace.builder.manifest.workflows, settings.json?)
             end
           end
         end
       end
     end
 
-    private def list_workflows(workflows : Hash(String, Workflow)) : Nil
+    private def list_workflows(workflows : Hash(String, Workflow), json : Bool) : Nil
+      return @stdout.puts(workflows_json(workflows)) if json
+
       if workflows.empty?
         @stdout.puts("no workflows defined")
         return
@@ -512,6 +521,64 @@ module Packager
       workflows.each do |name, workflow|
         @stdout.puts("#{name.ljust(width)}  #{workflow.description}".rstrip)
       end
+    end
+
+    private def check_json(builder : Builder) : String
+      manifest = builder.manifest
+      {
+        "path"        => builder.config_path,
+        "name"        => manifest.name,
+        "version"     => manifest.version,
+        "description" => manifest.description,
+        "formats"     => builder.formats,
+        "platforms"   => builder.platforms,
+        "repository"  => manifest.repository,
+      }.to_pretty_json
+    end
+
+    # Leaves out environment values, which may be private to the project.
+    private def workflows_json(workflows : Hash(String, Workflow)) : String
+      workflows.map do |name, workflow|
+        {
+          "name"        => name,
+          "description" => workflow.description,
+          "needs"       => workflow.needs,
+          "matrix"      => workflow.matrix,
+          "secrets"     => workflow.secrets,
+          "steps"       => workflow.steps.map { |step| {"name" => step.name, "run" => step.run} },
+        }
+      end.to_pretty_json
+    end
+
+    private def timers_json(timers : Array(Timer::Entry)) : String
+      timers.map do |timer|
+        {
+          "unit"     => timer.unit,
+          "workflow" => timer.workflow,
+          "project"  => timer.project,
+          "missing"  => !Dir.exists?(timer.project),
+          "schedule" => timer.schedule,
+          "next_run" => timer.next_run,
+          "last_run" => timer.last_run.to_s.downcase,
+          "changed"  => timer.changed,
+        }
+      end.to_pretty_json
+    end
+
+    private def runners_json(runners : Array(RunnerService::Entry)) : String
+      runners.map do |runner|
+        {
+          "unit"     => runner.unit,
+          "workflow" => runner.workflow,
+          "project"  => runner.project,
+          "missing"  => !Dir.exists?(runner.project),
+          "remote"   => runner.remote,
+          "branches" => runner.branches,
+          "active"   => runner.active,
+          "runs"     => runner.runs,
+          "changed"  => runner.changed,
+        }
+      end.to_pretty_json
     end
 
     private def hook(args : Array(String)) : Nil
@@ -580,7 +647,7 @@ module Packager
       when "list"
         list_timers(args)
       when nil, "--help", "-h"
-        @stdout.puts("Usage: packager timer install NAME [PROJECT] --schedule WHEN [OPTIONS]\n       packager timer uninstall NAME [PROJECT]\n       packager timer list")
+        @stdout.puts("Usage: packager timer install NAME [PROJECT] --schedule WHEN [OPTIONS]\n       packager timer uninstall NAME [PROJECT]\n       packager timer list [--json]")
       else
         raise Error.new("unknown timer command #{action.inspect}; use packager timer install, uninstall or list")
       end
@@ -633,9 +700,11 @@ module Packager
     end
 
     private def list_timers(args : Array(String)) : Nil
+      json = false
       help = false
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager timer list"
+        options.banner = "Usage: packager timer list [--json]"
+        options.on("--json", "Write machine-readable JSON") { json = true }
         options.on("-h", "--help", "Show this help") { help = true }
       end
       parser.parse(args)
@@ -645,6 +714,8 @@ module Packager
       end
       raise Error.new("timer list accepts no arguments") unless args.empty?
       timers = Timer.list
+      return @stdout.puts(timers_json(timers)) if json
+
       @stdout.puts("no timers are installed") if timers.empty?
       timers.each do |timer|
         @stdout.puts("#{timer.workflow} in #{timer.project}")
@@ -669,7 +740,7 @@ module Packager
         # Called by the installed service.
         watch_remote(args)
       when nil, "--help", "-h"
-        @stdout.puts("Usage: packager runner install NAME [PROJECT] [OPTIONS]\n       packager runner uninstall NAME [PROJECT]\n       packager runner list")
+        @stdout.puts("Usage: packager runner install NAME [PROJECT] [OPTIONS]\n       packager runner uninstall NAME [PROJECT]\n       packager runner list [--json]")
       else
         raise Error.new("unknown runner command #{action.inspect}; use packager runner install, uninstall or list")
       end
@@ -717,9 +788,11 @@ module Packager
     end
 
     private def list_runners(args : Array(String)) : Nil
+      json = false
       help = false
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager runner list"
+        options.banner = "Usage: packager runner list [--json]"
+        options.on("--json", "Write machine-readable JSON") { json = true }
         options.on("-h", "--help", "Show this help") { help = true }
       end
       parser.parse(args)
@@ -729,6 +802,8 @@ module Packager
       end
       raise Error.new("runner list accepts no arguments") unless args.empty?
       runners = RunnerService.list
+      return @stdout.puts(runners_json(runners)) if json
+
       @stdout.puts("no runners are installed") if runners.empty?
       runners.each do |runner|
         @stdout.puts("#{runner.workflow} in #{runner.project}")
