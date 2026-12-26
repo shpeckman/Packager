@@ -38,6 +38,8 @@ curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh 
 curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | PACKAGER_TAG=v0.7.1 sh
 ```
 
+When Claude Code or pi is installed, the installer asks for each whether to add the [agent plugin](#agent-plugin). It does not ask without a terminal, under `sudo`, or when the plugin is already there or needs a newer release. Set `PACKAGER_PLUGINS` to `yes` to add it without a question, or to `no` to skip it.
+
 Release binaries are dynamically linked. Required shared libraries include glibc, OpenSSL `libcrypto`, PCRE2, Boehm GC, `libgcc_s`, and zlib. Build releases on the oldest supported Linux baseline to avoid introducing newer glibc requirements.
 
 ### Source installation
@@ -767,7 +769,7 @@ Before modifying files, the installer verifies the embedded archive and scans ev
 
 ## Agent plugin
 
-`plugin/` holds a plugin for Claude Code and an extension for pi. Both use the installed `packager`, which must be newer than 0.11.0.
+`plugin/` holds a plugin for Claude Code and an extension for pi. Both use the installed `packager`, which must be newer than 0.11.0. The [curl installer](#curl-installer) offers to add them; to add them yourself:
 
 In Claude Code 2.1.275 or later:
 
