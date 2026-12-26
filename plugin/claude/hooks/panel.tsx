@@ -4,7 +4,7 @@ import { describe } from '../../shared/packager'
 import { actionArgs, fit, panelRows } from '../../shared/panel'
 import type { Action, Row, Tone } from '../../shared/panel'
 import { fixPrompt, isActive, lastLine } from '../../shared/run'
-import { start, stop } from './runs'
+import { showAgain, start, stop } from './runs'
 import { PANE, refresh, shownProject, shownRun, shownView, toggleClean } from './state'
 
 const LOG_ROWS = 30
@@ -43,6 +43,7 @@ async function toggle($: EngineInterface): Promise<string> {
     await $.ui.close({ id: PANE })
     return 'Packager panel closed.'
   }
+  await showAgain($)
   const project = await refresh($)
   const { isPlaced } = await $.ui.open({ id: PANE, title: 'Packager', focus: true, columns: 76, rows: 24 })
   if (isPlaced) return 'Packager panel opened.'

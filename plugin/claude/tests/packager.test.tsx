@@ -53,6 +53,7 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
 
   on('fs.read', () => ({ value: '# Packager\n\n```text\nhelp text\n```\n' }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.cwd', () => ({ value: '/w' }))
   on('tool.register', (_, e) => {
     tools.push(`${e.name}${e.runsCode === true ? ' runs code' : ''}${e.isReadOnly === true ? ' reads' : ''}`)
@@ -79,7 +80,8 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
     }
   })
   on('process.open', (_, e) => {
-    opened.push([...e.argv])
+    // The launcher and its scripts come first.
+    opened.push(e.argv.slice(5))
     return { value: { token: 't1', pid: 7 } } as never
   })
   on('process.end', () => ({ value: undefined }) as never)
@@ -188,6 +190,25 @@ test('/packager:stop sends SIGTERM to the child alone, and a second run is refus
   expect(opened.length).toBe(1)
   expect((await $.command.run(typed('stop'))).text).toMatch(/Stopping/)
   expect(signals).toEqual(['SIGTERM child'])
+})
+
+test('a run that outlives /clear is shown again', async ($, on) => {
+  const { clock } = engine(on)
+  let shown = 0
+  on('state.set', { plugin: 'packager', key: 'run' }, (_, e, next) => {
+    shown += 1
+    return next(e)
+  })
+  await $.command.run(typed('run', 'test'))
+  await clock.settle()
+  shown = 0
+  await $.session.end({ reason: 'other', sessionId: 's' } as never)
+  await clock.settle()
+  expect(shown).toBe(0)
+  await $.session.end({ reason: 'clear', sessionId: 's' } as never)
+  await clock.settle()
+  expect(shown).toBe(1)
+  await $.command.run(typed('stop'))
 })
 
 test('an edit that breaks the manifest carries the error of packager check', async ($, on) => {

@@ -5,7 +5,7 @@ import { report } from '../../shared/run'
 import { argsFor, TOOLS } from '../../shared/tools'
 import { cli } from './cli'
 import { registerPanel } from './panel'
-import { follow, launch, settle, start, stop } from './runs'
+import { follow, launch, settle, showAgain, start, stop } from './runs'
 import { folder, refresh, showFolder } from './state'
 
 // The engine spells a plugin's tool `mcp__PLUGIN__NAME`.
@@ -100,6 +100,17 @@ export const register: Register = on => {
     const project = await refresh($)
     hasManifest = project.state === 'ready' || project.state === 'broken'
     return next(e)
+  }).catch(passOn)
+
+  // No `session.start` follows a `/clear`.
+  on('session.end', async ($, e, next) => {
+    const ended = await next(e)
+    if (e.reason === 'clear') {
+      $.clock.after(0, () => {
+        void showAgain($).catch(() => {})
+      })
+    }
+    return ended
   }).catch(passOn)
 
   on('prompt.compose', async ($, e, next) => {

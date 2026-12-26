@@ -8,6 +8,7 @@ import { BINARY, messageOf } from '../../shared/packager'
 import { appendOutput, breakRun, finishRun, isActive, startRun, stopRun, summary } from '../../shared/run'
 import type { Run } from '../../shared/run'
 import { runTitle } from '../../shared/tools'
+import { detached } from './launcher'
 import { refresh, shownRun, showRun } from './state'
 
 type Child = Awaited<ReturnType<EngineInterface['process']['open']>>['token']
@@ -50,7 +51,7 @@ async function open($: EngineInterface, args: readonly string[], cwd: string): P
   const run = startRun(now, runTitle(args), args, cwd, now)
   current = run
   try {
-    const { token } = await $.process.open({ argv: [BINARY, ...args], cwd })
+    const { token } = await $.process.open({ argv: detached([BINARY, ...args]), cwd })
     child = token
     await $.process.end({ token })
   } catch (error) {
@@ -119,6 +120,11 @@ export async function stop($: EngineInterface): Promise<boolean> {
   await $.process.signal({ token: child, signal: 'SIGTERM', to: 'child' })
   await publish($)
   return true
+}
+
+/** Shows the run again after `/clear`, which empties the state while the process goes on. */
+export async function showAgain($: EngineInterface): Promise<void> {
+  if (current !== null) await publish($)
 }
 
 /** A reload ends the process but keeps the state, which would show a run that is gone. */
