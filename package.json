@@ -1,0 +1,17 @@
+{
+  "name": "packager-pi",
+  "version": "0.11.0",
+  "description": "Installs the Packager extension of plugin/ in pi from this repository.",
+  "license": "MIT",
+  "private": true,
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./plugin/pi/extensions/index.ts"],
+    "prompts": ["./plugin/pi/commands/*.md"],
+    "skills": ["./plugin/skills"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  }
+}

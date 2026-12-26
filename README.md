@@ -765,6 +765,39 @@ In a prefix that several programs share, such as `/usr/local` or `~/.local`, a `
 
 Before modifying files, the installer verifies the embedded archive and scans every destination path. It rejects the prefix or any existing destination component that is a symbolic link. Archive-listing failures abort installation before the prefix is created. A directory that the installer needs to write to but cannot also stops it before any change. Installed file modes are `0644` and `0755`, independent of the caller's umask. Existing directories keep their mode and owner. Do not install into trees writable by untrusted users; pathname checks cannot eliminate concurrent filesystem replacement races.
 
+## Agent plugin
+
+`plugin/` holds a plugin for Claude Code and an extension for pi. Both use the installed `packager`, which must be newer than 0.11.0.
+
+In Claude Code 2.1.275 or later:
+
+```
+/plugin install packager --marketplace shpeckman/Packager
+```
+
+In pi, from the repository or from a clone:
+
+```sh
+pi install git:github.com/shpeckman/Packager
+pi install ./plugin
+```
+
+| Command                           | Effect                                                 |
+|-----------------------------------|--------------------------------------------------------|
+| `/packager:panel`                 | Opens or closes the panel, in pi also with `alt+k`     |
+| `/packager:check`                 | Validates the manifest and lists what it defines       |
+| `/packager:init [PROJECT]`        | Has the agent create a manifest that fits the project  |
+| `/packager:run [NAME] [--clean]`  | Runs a workflow, or lists the workflows without a name |
+| `/packager:build`, `/packager:ci` | Builds all formats, with `ci` also verifying them      |
+| `/packager:stop`                  | Stops the active run and lets Packager clean up        |
+| `/packager:help`                  | Lists these commands                                   |
+
+- The panel shows the manifest, workflows, timers, runners, and the live output of the last run. It starts and stops runs, and hands a failed run to the agent.
+- The agent gets the tools `check`, `workflows`, `run`, `build`, `inspect`, and `verify`, and the skill that `packager skill` prints. `run` and `build` execute commands from the manifest.
+- After each edit of `packager.json` or `packager.yml` the manifest is checked, and the agent is told about an error.
+- One run is active at a time in a session. The end of the session stops it.
+- Nothing starts by itself. The agent is told to install push hooks, timers, and runners, and to use `--status`, only when you ask for it.
+
 ## Tests
 
 ```sh
@@ -773,3 +806,11 @@ packager run test --clean
 ```
 
 The workflow `test` in `packager.json` checks the formatting and runs `make test`, with `--clean` in a temporary checkout of the last commit.
+
+The checks of the agent plugin need [Bun](https://bun.sh) and Claude Code:
+
+```sh
+cd plugin
+bun test pi/tests
+claude plugin test .
+```
