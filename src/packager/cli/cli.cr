@@ -18,6 +18,9 @@ module Packager
       packager timer install NAME [PROJECT] --schedule WHEN [--config PATH] [--clean] [--revision REV] [--jobs N] [--status]
       packager timer uninstall NAME [PROJECT]
       packager timer list
+      packager runner install NAME [PROJECT] [--branch BRANCH]... [--remote REMOTE] [--interval SECONDS] [--config PATH] [--jobs N] [--status]
+      packager runner uninstall NAME [PROJECT]
+      packager runner list
       packager schema [--output PATH]
       packager skill
       packager inspect ARTIFACT [--json]
@@ -170,6 +173,74 @@ module Packager
       end
     end
 
+    # Options of the commands that follow a remote.
+    private class RunnerSettings < RunSettings
+      @remote : String? = nil
+      @branches = [] of String
+      @interval = Runner::DEFAULT_INTERVAL
+      getter interval
+
+      # Registers all options of a runner.
+      def register_runner(options : OptionParser) : Nil
+        options.on("--branch BRANCH", "Branch to watch; repeat for several (default: the default branch of the remote)") do |value|
+          @branches << value unless @branches.includes?(value)
+        end
+        options.on("--remote REMOTE", "Remote to watch (default: the only one, or origin)") { |value| @remote = value }
+        options.on("--interval SECONDS", "Time between two looks at the remote (default: #{Runner::DEFAULT_INTERVAL.total_seconds.to_i})") do |value|
+          minimum = Runner::MINIMUM_INTERVAL.total_seconds.to_i
+          seconds = value.to_i? || 0
+          raise Error.new("--interval must be a whole number of at least #{minimum}: #{value.inspect}") if seconds < minimum
+          @interval = seconds.seconds
+        end
+        register_common(options)
+      end
+
+      # Returns the remote for the runner of *workflow* in *project*.
+      def remote(project : String, workflow : String, cancellation : Cancellation) : RemoteBranches
+        top, _ = Git.locate(project)
+        RemoteBranches.new(top, RemoteBranches.remote(top, @remote), RunnerService.unit_name(project, workflow), cancellation)
+      end
+
+      # Returns the branches to watch on *remote*.
+      #
+      # Raises `Error` when one of them does not exist there.
+      def existing_branches(remote : RemoteBranches) : Array(String)
+        return [remote.default] if @branches.empty?
+        @branches.each do |branch|
+          raise Error.new("invalid branch name #{branch.inspect}") unless valid_branch?(branch)
+        end
+        missing = @branches - remote.tips(@branches).keys
+        raise Error.new("not on #{remote.remote}: #{missing.join(", ")}") unless missing.empty?
+        @branches
+      end
+
+      # Returns the branches given with `--branch`.
+      def branches : Array(String)
+        raise Error.new("runner watch requires --branch") if @branches.empty?
+        @branches
+      end
+
+      # Returns the repository that gets the commit statuses, or `nil` without `--status`.
+      def status_repository(remote : RemoteBranches) : Repository?
+        return unless status?
+        remote.repository || raise Error.new("--status requires a remote on GitHub or gitlab.com")
+      end
+
+      # Returns the arguments that `#register_runner` parses back to the same
+      # options, with the *remote* and *branches* that were found.
+      def runner_arguments(project : String, remote : RemoteBranches, branches : Array(String)) : Array(String)
+        arguments = ["--remote", remote.remote]
+        branches.each { |branch| arguments << "--branch" << branch }
+        arguments << "--interval" << @interval.total_seconds.to_i.to_s unless @interval == Runner::DEFAULT_INTERVAL
+        arguments + common_arguments(project)
+      end
+
+      private def valid_branch?(name : String) : Bool
+        return false if name.starts_with?('-') || !name.valid_encoding?
+        Command.run("git", ["check-ref-format", "refs/heads/#{name}"]).status.success?
+      end
+    end
+
     # Steps and hooks that need `packager` run the executable *packager*.
     def initialize(
       @args : Array(String),
@@ -203,6 +274,8 @@ module Packager
         hook(args)
       when "timer"
         timer(args)
+      when "runner"
+        runner(args)
       when "schema"
         schema(args)
       when "skill"
@@ -543,6 +616,113 @@ module Packager
         @stdout.puts("  unit      #{timer.unit}")
         @stdout.puts("  note      a unit file was changed or removed after the installation; the schedule may differ") if timer.changed
         @stdout.puts("  note      the project directory no longer exists") unless Dir.exists?(timer.project)
+      end
+    end
+
+    private def runner(args : Array(String)) : Nil
+      case action = args.shift?
+      when "install"
+        install_runner(args)
+      when "uninstall"
+        uninstall_runner(args)
+      when "list"
+        list_runners(args)
+      when "watch"
+        # Called by the installed service.
+        watch_remote(args)
+      when nil, "--help", "-h"
+        @stdout.puts("Usage: packager runner install NAME [PROJECT] [OPTIONS]\n       packager runner uninstall NAME [PROJECT]\n       packager runner list")
+      else
+        raise Error.new("unknown runner command #{action.inspect}; use packager runner install, uninstall or list")
+      end
+    end
+
+    private def install_runner(args : Array(String)) : Nil
+      settings = RunnerSettings.new
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager runner install NAME [PROJECT] [OPTIONS]"
+        settings.register_runner(options)
+      end
+      parser.parse(args)
+      if settings.help?
+        @stdout.puts(parser)
+        return
+      end
+      name = args.shift? || raise Error.new("runner install requires a workflow name; use packager run --list to see the available workflows")
+      raise Error.new("runner install accepts at most one project directory") if args.size > 1
+      project = args[0]? || "."
+      # Reports an unknown workflow now rather than at the next commit.
+      settings.open(project, @stdout, @stderr) { |builder| WorkflowPlan.new(builder.manifest.workflows, name) }
+      remote = settings.remote(project, name, Cancellation.new)
+      settings.status_repository(remote)
+      branches = settings.existing_branches(remote)
+      path = RunnerService.install(project, name, remote.remote, branches, @packager, settings.runner_arguments(project, remote, branches))
+      @stdout.puts("installed #{path}")
+      @stdout.puts("#{name} now runs for new commits on #{branches.join(", ")} of #{remote.remote}; packager runner list shows the results")
+    end
+
+    private def uninstall_runner(args : Array(String)) : Nil
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager runner uninstall NAME [PROJECT]"
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      if help
+        @stdout.puts(parser)
+        return
+      end
+      name = args.shift? || raise Error.new("runner uninstall requires a workflow name; use packager runner list to see the installed runners")
+      raise Error.new("runner uninstall accepts at most one project directory") if args.size > 1
+      @stdout.puts("removed #{RunnerService.uninstall(args[0]? || ".", name, @stderr)}")
+    end
+
+    private def list_runners(args : Array(String)) : Nil
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager runner list"
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      if help
+        @stdout.puts(parser)
+        return
+      end
+      raise Error.new("runner list accepts no arguments") unless args.empty?
+      runners = RunnerService.list
+      @stdout.puts("no runners are installed") if runners.empty?
+      runners.each do |runner|
+        @stdout.puts("#{runner.workflow} in #{runner.project}")
+        @stdout.puts("  state     #{runner.active ? "watching #{runner.remote}" : "not running"}")
+        runner.branches.each do |branch|
+          run = runner.runs[branch]?
+          result = run ? "#{run.commit[0, 12]} #{run.result.to_s.downcase} at #{run.finished.to_local.to_s("%F %T")}" : "nothing tested yet"
+          @stdout.puts("  branch    #{branch}: #{result}")
+        end
+        @stdout.puts("  unit      #{runner.unit}")
+        @stdout.puts("  note      the unit file was changed after the installation; the branches may differ") if runner.changed
+        @stdout.puts("  note      the project directory no longer exists") unless Dir.exists?(runner.project)
+      end
+    end
+
+    private def watch_remote(args : Array(String)) : Nil
+      settings = RunnerSettings.new
+      OptionParser.parse(args) { |options| settings.register_runner(options) }
+      raise Error.new("runner watch is run by systemd; use packager runner install") unless args.size == 2
+      name, project = args
+      state = RunnerState.load(RunnerState.path(RunnerService.unit_name(project, name)))
+      Cancellation.trap do |cancellation|
+        remote = settings.remote(project, name, cancellation)
+        runner = Runner.new(name, remote, settings.branches, state, @stderr, settings.status_repository(remote), cancellation)
+        runner.watch(settings.interval) do |commit|
+          settings.revision = commit
+          settings.open(project, @stdout, @stderr) do |builder, environment, _, cache|
+            WorkflowRunner.new(
+              builder.root, builder.manifest, @stdout, @stderr, nil, @packager,
+              environment: environment, cancellation: cancellation, parallel: settings.jobs, cache: cache
+            ).run(name)
+          end
+        end
       end
     end
 

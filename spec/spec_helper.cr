@@ -126,3 +126,56 @@ def commit_all(root : String) : String
   git(root, "commit", "--quiet", "--message", "snapshot")
   git(root, "rev-parse", "HEAD")
 end
+
+# Returns whether the process *pid* is still running.
+def alive?(pid : Int64) : Bool
+  stat = File.read("/proc/#{pid}/stat")
+  # The state follows the parenthesized program name; a zombie is already dead.
+  stat[(stat.rindex!(')') + 2)..].char_at(0) != 'Z'
+rescue File::Error
+  false
+end
+
+# Creates an executable *command* in *root* that logs its arguments and then runs *body*; returns the environment that selects it.
+def fake_command(root : String, command : String, body : String) : Hash(String, String)
+  directory = File.join(root, "fake-bin")
+  Dir.mkdir_p(directory)
+  script = File.join(directory, command)
+  File.write(script, "#!/bin/sh\necho \"$*\" >> '#{root}/#{command}.log'\n#{body}\n")
+  File.chmod(script, 0o755)
+  {
+    "PATH"              => "#{directory}:#{ENV["PATH"]}",
+    "GIT_CONFIG_GLOBAL" => "/dev/null",
+    "GIT_CONFIG_SYSTEM" => "/dev/null",
+    "GITHUB_ACTIONS"    => "false",
+  }
+end
+
+# Returns whether the block becomes true within *limit*.
+def eventually(limit = 5.seconds, & : -> Bool) : Bool
+  (limit / 20.milliseconds).to_i.times do
+    return true if yield
+    sleep 20.milliseconds
+  end
+  false
+end
+
+# Returns the process ID that a step wrote to *path*.
+def step_pid(path : String) : Int64
+  written = eventually(20.seconds) { File.exists?(path) && File.read(path).ends_with?('\n') }
+  fail "no step wrote #{path}" unless written
+  File.read(path).to_i64
+end
+
+# Waits for *process*, and kills it when it does not end in time.
+def finish(process : Process, limit = 20.seconds) : Process::Status
+  finished = Channel(Process::Status).new(1)
+  spawn { finished.send(process.wait) }
+  select
+  when status = finished.receive
+    status
+  when timeout(limit)
+    process.signal(Signal::KILL)
+    fail "the process did not end within #{limit}"
+  end
+end
