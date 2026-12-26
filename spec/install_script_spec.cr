@@ -10,12 +10,12 @@ private def write_tool(root : String, name : String, script : String) : Nil
 end
 
 # Publishes a package of *tag* whose binary prints its version, and a curl that serves it.
-private def publish(root : String, tag : String = "v1.2.3", latest : String = "https://github.com/o/r/releases/tag/v1.2.3", machine : String? = "x86_64") : String
+private def publish(root : String, tag : String = "v1.2.3", latest : String = "https://github.com/o/r/releases/tag/v1.2.3", machine : String? = "x86_64", help : String = "") : String
   assets = File.join(root, "assets")
   Dir.mkdir_p(File.join(root, "package/bin"))
   Dir.mkdir_p(assets)
   binary = File.join(root, "package/bin/packager")
-  File.write(binary, "#!/bin/sh\necho #{tag}\n")
+  File.write(binary, "#!/bin/sh\n[ \"$1\" = --help ] && echo '#{help}' || echo #{tag}\n")
   File.chmod(binary, 0o755)
   archive = {"Packager", tag.lchop('v'), machine}.to_a.compact.join('-') + ".tar.gz"
   Packager::Command.run!("tar", ["-czf", File.join(assets, archive), "-C", File.join(root, "package"), "bin"])
@@ -52,7 +52,8 @@ private def publish(root : String, tag : String = "v1.2.3", latest : String = "h
   File.join(assets, archive)
 end
 
-private def install(root : String, environment = {} of String => String) : {Bool, String}
+# Runs the installer through *command*, which gets *input* on its standard input.
+private def install(root : String, environment = {} of String => String, command : Array(String) = ["sh", INSTALL_SCRIPT], input : String = "") : {Bool, String}
   Dir.mkdir_p(File.join(root, "tmp"))
   output = IO::Memory.new
   defaults = {
@@ -64,8 +65,10 @@ private def install(root : String, environment = {} of String => String) : {Bool
     "PACKAGER_BINDIR"       => nil,
     "PACKAGER_TAG"          => nil,
     "PACKAGER_DOWNLOAD_URL" => nil,
+    "PACKAGER_PLUGINS"      => nil,
+    "SUDO_USER"             => nil,
   } of String => String?
-  status = Process.run("sh", [INSTALL_SCRIPT], env: defaults.merge(environment), output: output, error: output)
+  status = Process.run(command[0], command[1..], env: defaults.merge(environment), input: IO::Memory.new(input), output: output, error: output)
   # Whatever happens, no temporary files stay behind.
   Dir.children(File.join(root, "tmp")).should be_empty
   {status.success?, output.to_s}
@@ -73,6 +76,35 @@ end
 
 private def requests(root : String) : Array(String)
   File.read_lines(File.join(root, "requests"))
+end
+
+# The help line that tells the installer that the plugin works with a release.
+private PLUGIN_HELP = "  packager runner list [--json]"
+
+# The installer as `curl … | sh` runs it, in a terminal of its own.
+private IN_TERMINAL = ["script", "-qec", "cat #{Process.quote(INSTALL_SCRIPT)} | sh", "/dev/null"]
+
+private NO_TERMINAL = ["setsid", "--wait", "sh", INSTALL_SCRIPT]
+
+private CLAUDE_INSTALL = "claude plugin install packager --marketplace shpeckman/Packager"
+private PI_INSTALL     = "pi install git:github.com/shpeckman/Packager"
+
+# Puts a claude and a pi in place that list the given plugins and record what they install.
+private def write_hosts(root : String, claude : String = "[]", pi : String = "No packages installed.", status : Int32 = 0) : Nil
+  {"claude" => claude, "pi" => pi}.each do |name, listed|
+    write_tool(root, name, <<-SH)
+      case "$*" in
+        list | 'plugin list --json') echo '#{listed}' ;;
+        *) echo "#{name} $*" >> '#{root}/installed'; exit #{status} ;;
+      esac
+
+      SH
+  end
+end
+
+private def installed_plugins(root : String) : Array(String)
+  path = File.join(root, "installed")
+  File.exists?(path) ? File.read_lines(path) : [] of String
 end
 
 describe "install.sh" do
@@ -170,6 +202,7 @@ describe "install.sh" do
         { {} of String => String, "could not find the latest release of shpeckman/Packager" },
         { {"FAKE_MACHINE" => "riscv64"}, "no published package for riscv64; build from source" },
         { {"PACKAGER_TAG" => "v9.9.9"}, "could not download https://github.com/shpeckman/Packager/releases/download/v9.9.9/Packager-9.9.9.tar.gz" },
+        { {"PACKAGER_PLUGINS" => "maybe"}, "PACKAGER_PLUGINS must be ask, yes or no: maybe" },
         { {"PACKAGER_DOWNLOAD_URL" => "https://example.invalid"}, "PACKAGER_DOWNLOAD_URL needs PACKAGER_TAG" },
       }.each do |environment, message|
         success, output = install(root, environment)
@@ -179,6 +212,88 @@ describe "install.sh" do
       # Either request may have failed for the reason that matters.
       install(root, {"PACKAGER_TAG" => "v9.9.9"})[1].scan("error: 404").size.should eq(2)
       Dir.exists?(File.join(root, "home")).should be_false
+    end
+  end
+
+  it "asks for each agent host whether to install the plugin" do
+    {
+      {"y\nn\n", [CLAUDE_INSTALL]},
+      {"n\nYes\n", [PI_INSTALL]},
+      {"\n\n", [] of String},
+    }.each do |input, expected|
+      with_project do |root|
+        publish(root, help: PLUGIN_HELP)
+        write_hosts(root)
+        success, output = install(root, command: IN_TERMINAL, input: input)
+        success.should be_true
+        output.should contain("Install the packager plugin for Claude Code? [y/N]")
+        output.should contain("Install the packager plugin for pi? [y/N]")
+        installed_plugins(root).should eq(expected)
+      end
+    end
+  end
+
+  it "does not ask about a plugin that is installed" do
+    with_project do |root|
+      publish(root, help: PLUGIN_HELP)
+      write_hosts(root, claude: %([{"id": "packager@packager"}]), pi: "  git:github.com/shpeckman/Packager")
+      success, output = install(root, command: IN_TERMINAL)
+      success.should be_true
+      output.should_not contain("Install the packager plugin")
+      installed_plugins(root).should be_empty
+    end
+  end
+
+  it "installs no plugin without a terminal, under sudo or when told not to" do
+    with_project do |root|
+      publish(root, help: PLUGIN_HELP)
+      write_hosts(root)
+      install(root, command: NO_TERMINAL)[0].should be_true
+      { {"SUDO_USER" => "someone"}, {"PACKAGER_PLUGINS" => "no"} }.each do |environment|
+        success, output = install(root, environment, IN_TERMINAL, "y\ny\n")
+        success.should be_true
+        output.should_not contain("Install the packager plugin")
+      end
+      installed_plugins(root).should be_empty
+    end
+  end
+
+  it "installs the plugins of a fork without asking when told to" do
+    with_project do |root|
+      publish(root, help: PLUGIN_HELP)
+      write_hosts(root)
+      success, _ = install(root, {"PACKAGER_PLUGINS" => "yes", "PACKAGER_REPOSITORY" => "me/fork"}, NO_TERMINAL)
+      success.should be_true
+      installed_plugins(root).should eq([
+        "claude plugin install packager --marketplace me/fork",
+        "pi install git:github.com/me/fork",
+      ])
+    end
+  end
+
+  it "offers no plugin with a release that is too old for it" do
+    with_project do |root|
+      publish(root)
+      write_hosts(root)
+      success, output = install(root, command: IN_TERMINAL, input: "y\ny\n")
+      success.should be_true
+      output.should_not contain("plugin")
+      success, output = install(root, {"PACKAGER_PLUGINS" => "yes"}, NO_TERMINAL)
+      success.should be_true
+      output.should contain("packager v1.2.3 is too old for the agent plugin")
+      installed_plugins(root).should be_empty
+    end
+  end
+
+  it "keeps packager installed when a plugin cannot be" do
+    with_project do |root|
+      publish(root, help: PLUGIN_HELP)
+      write_hosts(root, status: 1)
+      success, output = install(root, {"PACKAGER_PLUGINS" => "yes"}, NO_TERMINAL)
+      success.should be_true
+      output.should contain("its Claude Code plugin is not. To try again: #{CLAUDE_INSTALL}")
+      output.should contain("its pi plugin is not. To try again: #{PI_INSTALL}")
+      File.exists?(File.join(root, "home/.local/bin/packager")).should be_true
     end
   end
 end
