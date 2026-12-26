@@ -1,0 +1,22 @@
+{
+  "name": "packager-plugin",
+  "version": "0.11.0",
+  "description": "Packager in Claude Code and pi: a panel, commands and tools to check, build and run workflows.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package"],
+  "scripts": {
+    "check": "tsc -p .",
+    "test": "bun test pi/tests && claude plugin test ."
+  },
+  "pi": {
+    "extensions": ["./pi/extensions/index.ts"],
+    "prompts": ["./pi/commands/*.md"],
+    "skills": ["./skills"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  }
+}

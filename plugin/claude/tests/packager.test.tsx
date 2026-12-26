@@ -1,0 +1,249 @@
+import type { On } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+
+const MANIFEST = {
+  path: '/w/packager.json',
+  name: 'demo',
+  version: '1.2.3',
+  description: '',
+  formats: ['run', 'zip'],
+  platforms: [],
+  repository: null,
+}
+const WORKFLOWS = [
+  { name: 'test', description: 'Run the specs', needs: [], matrix: {}, secrets: [], steps: [{ name: 'specs', run: ['make', 'test'] }] },
+]
+
+const PANE = {
+  plugin: 'packager',
+  component: 'Pane',
+  requestId: 'packager',
+  surface: 'terminal',
+  props: {
+    title: 'Packager',
+    isFocused: true,
+    bodyColumns: 76,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 24 },
+    view: {},
+  },
+} as const
+
+const typed = (name: string, args = '') => ({
+  command: `packager:${name}`,
+  args,
+  origin: { kind: 'composer' },
+  presentation: { isFullscreen: true, columns: 160 },
+}) as const
+
+type Piece = { stream: 'stdout' | 'stderr'; text: string } | { exit: { code: number | null; signal: string | null } }
+type Setup = { isPlaced?: boolean; checkError?: string; isMissing?: boolean; pieces?: Piece[] }
+
+// Answers the engine beneath the plugin. A run gives `pieces`, then waits for a signal.
+function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, pieces = [] }: Setup = {}) {
+  const clock = mock.clock(on)
+  const ran: string[][] = []
+  const opened: string[][] = []
+  const signals: string[] = []
+  const toasts: string[] = []
+  const tools: string[] = []
+  const open: string[] = []
+  const queue = [...pieces]
+  let release: (() => void) | undefined
+
+  on('fs.read', () => ({ value: '# Packager\n\n```text\nhelp text\n```\n' }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/w' }))
+  on('tool.register', (_, e) => {
+    tools.push(`${e.name}${e.runsCode === true ? ' runs code' : ''}${e.isReadOnly === true ? ' reads' : ''}`)
+    return { value: undefined } as never
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(JSON.stringify(e))
+    return { value: undefined } as never
+  })
+  on('process.run', (_, e) => {
+    if (isMissing) throw new Error('ENOENT')
+    const args = e.argv.slice(1)
+    ran.push([...args])
+    const isFailed = args[0] === 'check' && checkError !== ''
+    const stdout = args[0] === 'check' ? JSON.stringify(MANIFEST) : args[0] === 'run' ? JSON.stringify(WORKFLOWS) : '[]'
+    return {
+      value: {
+        exitCode: isFailed ? 1 : 0,
+        stdout: isFailed ? '' : stdout,
+        stderr: isFailed ? `packager: ${checkError}\n` : '',
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+      },
+    }
+  })
+  on('process.open', (_, e) => {
+    opened.push([...e.argv])
+    return { value: { token: 't1', pid: 7 } } as never
+  })
+  on('process.end', () => ({ value: undefined }) as never)
+  on('process.close', () => ({ value: undefined }) as never)
+  on('process.signal', (_, e) => {
+    signals.push(`${e.signal} ${e.to}`)
+    release?.()
+    return { value: undefined } as never
+  })
+  on('process.read', async () => {
+    const piece = queue.shift()
+    if (piece !== undefined) return { value: piece } as never
+    await new Promise<void>(resolve => {
+      release = resolve
+    })
+    return { value: { exit: { code: 143, signal: null } } } as never
+  })
+  on('ui.panes', () => ({ value: open.map(id => ({ id, title: id, isShown: true, isFocused: true, isPlaced })) }))
+  on('ui.open', (_, e) => {
+    open.push(e.id)
+    return { value: isPlaced ? { isPlaced } : { isPlaced, reason: 'no-surface' } }
+  })
+  on('ui.close', (_, e) => {
+    open.splice(open.indexOf(e.id), 1)
+    return { value: undefined }
+  })
+  on('tool.call', () => ({ result: {} }))
+  on('command.run', () => ({ text: 'markdown command' }))
+  return { clock, ran, opened, signals, toasts, tools, open }
+}
+
+test('/packager:panel opens a pane with the manifest and workflows, and closes it again', async ($, on) => {
+  const { open } = engine(on)
+  expect((await $.command.run(typed('panel'))).text).toMatch(/opened/)
+  expect(open).toEqual(['packager'])
+
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ key: 'manifest' }))?.text).toMatch(/demo 1\.2\.3/)
+  expect((await ui.find({ key: 'workflow:test' }))?.text).toMatch(/Run the specs/)
+  await ui.unmount()
+
+  expect((await $.command.run(typed('panel'))).text).toMatch(/closed/)
+  expect(open).toEqual([])
+})
+
+test('/packager:panel answers with text where no pane can be shown', async ($, on) => {
+  engine(on, { isPlaced: false })
+  expect((await $.command.run(typed('panel'))).text).toMatch(/demo 1\.2\.3[\s\S]*workflow test/)
+})
+
+test('/packager:check tells that the binary is missing', async ($, on) => {
+  engine(on, { isMissing: true })
+  expect((await $.command.run(typed('check'))).text).toMatch(/not found on PATH/)
+})
+
+test('/packager:check asks for an upgrade of a binary without --json', async ($, on) => {
+  engine(on, { checkError: 'Invalid option: --json' })
+  expect((await $.command.run(typed('check'))).text).toMatch(/too old/)
+})
+
+test('/packager:check shows the error of a broken manifest', async ($, on) => {
+  engine(on, { checkError: 'name is required' })
+  expect((await $.command.run(typed('check'))).text).toBe('name is required')
+})
+
+test('/packager:help prints the text block of its command file', async ($, on) => {
+  engine(on)
+  expect((await $.command.run(typed('help'))).text).toBe('help text')
+})
+
+test('arguments with shell quoting go to the markdown command', async ($, on) => {
+  const { opened } = engine(on)
+  expect((await $.command.run(typed('run', 'test "a b"'))).text).toBe('markdown command')
+  expect(opened).toEqual([])
+})
+
+test('a pressed workflow runs, and a failed run offers a fix', async ($, on) => {
+  const { clock, opened } = engine(on, {
+    pieces: [{ stream: 'stdout', text: 'one\ntwo' }, { stream: 'stderr', text: 'boom\n' }, { exit: { code: 1, signal: null } }],
+  })
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'workflow:test' })
+  expect(opened).toEqual([['packager', 'run', 'test', '/w']])
+  await clock.settle()
+  expect((await ui.find({ key: 'run' }))?.text).toMatch(/run test failed/)
+  expect(await ui.find({ key: 'fix' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the clean checkbox adds --clean to a run', async ($, on) => {
+  const { opened } = engine(on, { pieces: [{ exit: { code: 0, signal: null } }] })
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'clean' })
+  await ui.press({ key: 'workflow:test' })
+  expect(opened).toEqual([['packager', 'run', 'test', '/w', '--clean']])
+  await ui.unmount()
+})
+
+test('/packager:stop sends SIGTERM to the child alone, and a second run is refused meanwhile', async ($, on) => {
+  const { signals, opened } = engine(on)
+  expect((await $.command.run(typed('stop'))).text).toMatch(/Nothing/)
+  expect((await $.command.run(typed('run', 'test'))).text).toMatch(/Started packager run test/)
+  expect((await $.command.run(typed('build'))).text).toMatch(/is running/)
+  expect(opened.length).toBe(1)
+  expect((await $.command.run(typed('stop'))).text).toMatch(/Stopping/)
+  expect(signals).toEqual(['SIGTERM child'])
+})
+
+test('an edit that breaks the manifest carries the error of packager check', async ($, on) => {
+  const { clock, ran } = engine(on, { checkError: 'name is required' })
+  const broken = await $.tool.call({ tool: 'Edit', file_path: '/w/packager.json', old_string: 'a', new_string: 'b' })
+  expect(JSON.stringify(broken.context)).toMatch(/rejects \/w\/packager\.json: name is required/)
+  await clock.settle()
+  const calls = ran.length
+  const other = await $.tool.call({ tool: 'Edit', file_path: '/w/readme.md', old_string: 'a', new_string: 'b' })
+  expect(other.context).toBeUndefined()
+  expect(ran.length).toBe(calls)
+})
+
+test('/packager:check points to /packager:init without a manifest', async ($, on) => {
+  engine(on, { checkError: 'manifest not found: /w/packager.json' })
+  expect((await $.command.run(typed('check'))).text).toMatch(/\/packager:init/)
+})
+
+test('a session registers every tool, and only build and run as running code', async ($, on) => {
+  const { tools } = engine(on)
+  await $.session.start({ source: 'startup', cwd: '/w' } as never)
+  expect(tools).toEqual(['check reads', 'workflows reads', 'inspect reads', 'verify reads', 'build runs code', 'run runs code'])
+})
+
+test('of two runs started at once only one opens a process', async ($, on) => {
+  const { opened } = engine(on)
+  const answers = await Promise.all([$.command.run(typed('build')), $.command.run(typed('ci'))])
+  expect(opened.length).toBe(1)
+  expect(answers.filter(answer => /Started/.test(answer.text ?? '')).length).toBe(1)
+})
+
+test('a reading tool answers with the output of packager', async ($, on) => {
+  const { ran, opened } = engine(on)
+  const answer = await $.tool.run({ tool: 'mcp__packager__workflows' } as never)
+  expect(JSON.stringify(answer)).toMatch(/Run the specs/)
+  expect(ran).toEqual([['run', '--list', '--json', '/w']])
+  expect(opened).toEqual([])
+})
+
+test('a tool refuses a value that packager would read as an option', async ($, on) => {
+  const { ran, opened } = engine(on)
+  const answer = await $.tool.run({ tool: 'mcp__packager__run', workflow: '--status' } as never)
+  expect(answer.deny).toMatch(/workflow must not start with a dash/)
+  expect([...ran, ...opened]).toEqual([])
+})
+
+test('the run tool waits for the run and answers with its output', async ($, on) => {
+  const { opened } = engine(on, { pieces: [{ stream: 'stdout', text: 'all good\n' }, { exit: { code: 0, signal: null } }] })
+  const answer = await $.tool.run({ tool: 'mcp__packager__run', workflow: 'test', clean: true } as never)
+  expect(opened).toEqual([['packager', 'run', 'test', '/w', '--clean']])
+  expect(String(answer.result)).toMatch(/run test passed[\s\S]*all good/)
+})
+
+test('a failed run is an error that carries only the end of a long output', async ($, on) => {
+  const text = Array.from({ length: 700 }, (_, i) => `line ${i}\n`).join('')
+  engine(on, { pieces: [{ stream: 'stdout', text }, { exit: { code: 1, signal: null } }] })
+  const answer = await $.tool.run({ tool: 'mcp__packager__run', workflow: 'test' } as never)
+  expect(answer.deny).toMatch(/run test failed[\s\S]*\(580 earlier lines left out\)\nline 580\n[\s\S]*line 699$/)
+})

@@ -21,7 +21,7 @@ all: build
 
 build: $(BINARY)
 
-$(BINARY): $(SOURCES) shard.yml shard.lock SKILL.md
+$(BINARY): $(SOURCES) shard.yml shard.lock plugin/skills/packager/SKILL.md
 	$(SHARDS) install
 	$(SHARDS) build --release
 
