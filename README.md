@@ -571,6 +571,7 @@ Validate the manifest without building or running actions:
 
 ```sh
 packager check
+packager check --json
 ```
 
 Build all manifest formats:
@@ -622,6 +623,8 @@ packager runner install test --branch main
 packager runner list
 packager runner uninstall test
 ```
+
+Add `--json` to `packager run --list`, `packager timer list`, or `packager runner list` for a machine-readable array.
 
 Export the manifest schema:
 

@@ -425,14 +425,27 @@ describe "runners" do
     it "lists the runners with their last results" do
       with_runner do |project|
         project.cli("runner", "list")[1].should eq("no runners are installed\n")
+        project.cli("runner", "list", "--json")[1].should eq("[]\n")
         project.push("release", "release")
         project.install("--branch", "main", "--branch", "release")
         project.poll(project.runner, "broken")
         output = project.cli("runner", "list")[1]
         output.should start_with("test in #{project.path}\n  state     watching origin\n  branch    main: #{project.commit[0, 12]} failed at ")
         output.should contain("\n  branch    release: nothing tested yet\n  unit      #{project.unit}.service\n")
+
+        runner = JSON.parse(project.cli("runner", "list", "--json")[1])[0]
+        runner["workflow"].should eq("test")
+        runner["project"].should eq(project.path)
+        runner["remote"].should eq("origin")
+        runner["branches"].should eq(["main", "release"])
+        runner["active"].should eq(true)
+        runner["runs"].as_h.keys.should eq(["main"])
+        runner["runs"]["main"]["commit"].should eq(project.commit)
+        runner["runs"]["main"]["result"].should eq("failed")
+
         project.active("failed")
         project.cli("runner", "list")[1].should contain("\n  state     not running\n")
+        JSON.parse(project.cli("runner", "list", "--json")[1])[0]["active"].should eq(false)
       end
     end
 

@@ -951,6 +951,14 @@ describe Packager do
       status.should eq(0)
       output.should contain("package: demo 1.2.0")
       output.should contain("formats: tar.gz, zip, run")
+
+      status, output, _ = run_cli(["check", root, "--json"])
+      status.should eq(0)
+      document = JSON.parse(output)
+      document["name"].should eq("demo")
+      document["version"].should eq("1.2.0")
+      document["formats"].should eq(["tar.gz", "zip", "run"])
+      File.same?(document["path"].as_s, File.join(root, "packager.json")).should be_true
       Dir.exists?(File.join(root, "dist")).should be_false
 
       File.write(File.join(root, "packager.json"), %({"name": "demo", "version": "1.2.0", "formats": ["rar"]}))
@@ -1191,6 +1199,18 @@ describe Packager do
         YAML
       run_cli(["run", "release", root, "--dry-run"]).should eq({0, "workflow test step 1/1: \"touch\" \"ran\"\nworkflow release step 1/1: \"touch\" \"ran\" (in sub)\n", ""})
       run_cli(["run", "--list", root]).should eq({0, "test     Run specs\nrelease\n", ""})
+
+      status, output, _ = run_cli(["run", "--list", root, "--json"])
+      status.should eq(0)
+      test, release = JSON.parse(output).as_a
+      test["name"].should eq("test")
+      test["description"].should eq("Run specs")
+      test["steps"][0]["run"].should eq(["touch", "ran"])
+      release["name"].should eq("release")
+      release["needs"].should eq(["test"])
+      status, _, errors = run_cli(["run", "test", root, "--json"])
+      status.should eq(1)
+      errors.should contain("--json requires --list")
       File.exists?(File.join(root, "ran")).should be_false
     end
   end

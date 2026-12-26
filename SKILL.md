@@ -150,6 +150,8 @@ packager verify dist/my-app-1.0.0.run --require-checksum
 
 Builds write SHA-256 sidecars. Verification checks archive integrity and the sidecar when present; `--require-checksum` rejects a missing sidecar. Builds normalize ordering, ownership, modes, and timestamps; archive-tool environments are sanitized and ZIP timestamps use UTC. Keep archive-tool versions consistent when comparing digests.
 
+`check --json`, `run --list --json`, `timer list --json`, and `runner list --json` write JSON to stdout; the lists are arrays, `[]` when empty.
+
 `build --json` writes the artifact list, and `install_script` and `install_command` if `install.sh` was written, to stdout and all logs to stderr.
 
 `packager ci` accepts every build option. It validates the manifest and tag, runs pre-packaging actions, builds, verifies every artifact with its sidecar, and runs post-packaging actions only after all checks pass. `--tag` requires the manifest version, with or without a leading `v`; pass `$GITHUB_REF_NAME`, `$CI_COMMIT_TAG` (GitLab) or `$TANGLED_REF_NAME` (Tangled) only in tag jobs. `--reproducible` runs pre-packaging actions and packaging a second time in the same tree and compares digests, so an incremental build command that skips finished work leaves compilation unchecked. In GitHub Actions it also writes error annotations, a job summary, and the step outputs `name`, `version`, `artifacts`, and, if written, `install_script`. In GitLab CI it only groups steps in log sections.
