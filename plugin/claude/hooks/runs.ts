@@ -113,6 +113,8 @@ export async function start($: EngineInterface, args: readonly string[], cwd: st
 /** Asks the active run to stop; false when there is none. */
 export async function stop($: EngineInterface): Promise<boolean> {
   if (child === undefined || !isActive(current)) return false
+  // A second signal could disturb the cleanup.
+  if (current.status !== 'running') return true
   current = stopRun(current)
   await $.process.signal({ token: child, signal: 'SIGTERM', to: 'child' })
   await publish($)
