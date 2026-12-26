@@ -56,7 +56,7 @@ Doc comments are for `crystal docs`:
 
 - **Command or option:** help text in `src/packager/cli/cli.cr`, `guides/commands.md`, the guide for the topic, and `SKILL.md`
 - **Manifest field:** types, schema and checks in `src/packager/manifest/`, `guides/manifest.md` or `guides/workflows.md`, and `SKILL.md`
-- **`--json` output:** the types in `plugin/shared/` and the plugin tests
+- **`--json` output:** the types in `plugin/claude/types/` and the plugin tests
 - **New guide:** the list in `README.md`
 
 ## Branches and releases
