@@ -11,14 +11,14 @@ module Packager
       packager check [PROJECT] [--config PATH]
       packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--platform PLATFORM] [--json]
       packager ci [PROJECT] [--tag TAG] [--reproducible] [BUILD OPTIONS]
-      packager run NAME [PROJECT] [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N] [--status]
+      packager run NAME [PROJECT] [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N] [--container IMAGE] [--status]
       packager run --list [PROJECT] [--config PATH]
-      packager hook install NAME [PROJECT] [--config PATH] [--jobs N] [--status]
+      packager hook install NAME [PROJECT] [--config PATH] [--jobs N] [--container IMAGE] [--status]
       packager hook uninstall [PROJECT]
-      packager timer install NAME [PROJECT] --schedule WHEN [--config PATH] [--clean] [--revision REV] [--jobs N] [--status]
+      packager timer install NAME [PROJECT] --schedule WHEN [--config PATH] [--clean] [--revision REV] [--jobs N] [--container IMAGE] [--status]
       packager timer uninstall NAME [PROJECT]
       packager timer list
-      packager runner install NAME [PROJECT] [--branch BRANCH]... [--remote REMOTE] [--interval SECONDS] [--config PATH] [--jobs N] [--status]
+      packager runner install NAME [PROJECT] [--branch BRANCH]... [--remote REMOTE] [--interval SECONDS] [--config PATH] [--jobs N] [--container IMAGE] [--status]
       packager runner uninstall NAME [PROJECT]
       packager runner list
       packager schema [--output PATH]
@@ -73,6 +73,24 @@ module Packager
       end
     end
 
+    # A project ready to run, as the options ask for.
+    #
+    # Without a checkout *commit*, *cache* and *container* are `nil`.
+    private record Workspace,
+      builder : Builder,
+      environment : Hash(String, String?) = {} of String => String?,
+      commit : String? = nil,
+      cache : CacheStore? = nil,
+      container : Container? = nil do
+      # Returns a runner whose *packager* and *parallel* mean the same as for `WorkflowRunner.new`.
+      def runner(stdout : IO, stderr : IO, reporter : Reporter?, packager : String, cancellation : Cancellation, parallel : Int32) : WorkflowRunner
+        WorkflowRunner.new(
+          builder.root, builder.manifest, stdout, stderr, reporter, packager,
+          environment: environment, cancellation: cancellation, parallel: parallel, cache: cache, container: container
+        )
+      end
+    end
+
     # Options of the commands that run a workflow.
     private class RunSettings
       getter? list = false
@@ -83,6 +101,8 @@ module Packager
       # The commit to run in a temporary checkout, or `nil` for the project as it is.
       property revision : String? = nil
       @config : String? = nil
+      # The image for the containers of the steps, or `nil` to run them directly.
+      @image : String? = nil
 
       # Registers the options of the run command.
       def register(options : OptionParser) : Nil
@@ -105,8 +125,24 @@ module Packager
           @jobs = value.to_i? || 0
           raise Error.new("--jobs must be a whole number of at least 1: #{value.inspect}") if @jobs < 1
         end
+        options.on("--container IMAGE", "Run every step in a podman container of IMAGE") do |value|
+          # podman would read it as an option.
+          raise Error.new("--container must name an image: #{value.inspect}") if value.blank? || value.starts_with?('-')
+          @image = value
+        end
         options.on("--config PATH", "Manifest path relative to the project") { |value| @config = value }
         options.on("-h", "--help", "Show this help") { @help = true }
+      end
+
+      # Raises `Error` when `--container` would give the steps the project itself.
+      def check_container! : Nil
+        return if @image.nil? || @revision
+        raise Error.new("--container requires --clean or --revision, so that the steps change only a checkout")
+      end
+
+      # Pulls the image for `--container` unless it is there already.
+      def pull_image(stderr : IO, cancellation : Cancellation) : Nil
+        @image.try { |image| Container.pull(image, stderr, cancellation) }
       end
 
       # Returns the manifest path relative to *project*, so that it names the
@@ -132,6 +168,7 @@ module Packager
         arguments = [] of String
         committed_config(project).try { |path| arguments << "--config" << path }
         arguments << "--jobs" << @jobs.to_s if @jobs > 1
+        @image.try { |image| arguments << "--container" << image }
         arguments << "--status" if @status
         arguments
       end
@@ -156,19 +193,19 @@ module Packager
         Repository.resolve(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub or gitlab.com")
       end
 
-      # Yields the manifest builder and the environment changes for the steps,
-      # then the commit in the checkout and the cache for it, which are both
-      # `nil` when the project is used as it is.
-      def open(project : String, stdout : IO, stderr : IO, & : Builder, Hash(String, String?), String?, CacheStore? ->) : Nil
+      # Yields the project, or a checkout of the revision when there is one.
+      def open(project : String, stdout : IO, stderr : IO, & : Workspace ->) : Nil
         if revision = @revision
           config = committed_config(project)
           CleanCheckout.open(project, revision) do |checkout|
             builder = Builder.new(checkout.project, config, stdout: stdout, stderr: stderr)
             manifest = Path[builder.config_path].relative_to(builder.root).to_s
-            yield builder, Git.environment, checkout.commit, CacheStore.new(checkout.project, manifest, stderr)
+            cache = CacheStore.new(checkout.project, manifest, stderr, checkout.tree, @image)
+            container = @image.try { |image| Container.new(image, checkout.tree) }
+            yield Workspace.new(builder, Git.environment, checkout.commit, cache, container)
           end
         else
-          yield Builder.new(project, @config, stdout: stdout, stderr: stderr), {} of String => String?, nil, nil
+          yield Workspace.new(Builder.new(project, @config, stdout: stdout, stderr: stderr))
         end
       end
     end
@@ -445,23 +482,21 @@ module Packager
         if settings.status? && (settings.list? || settings.dry_run?)
           raise Error.new("--status cannot be combined with --list or --dry-run")
         end
+        settings.check_container!
         repository = settings.status_repository(project)
         Cancellation.trap do |cancellation|
-          settings.open(project, @stdout, @stderr) do |builder, environment, commit, cache|
+          settings.open(project, @stdout, @stderr) do |workspace|
             if name
-              runner = WorkflowRunner.new(
-                builder.root, builder.manifest, @stdout, @stderr, reporter, @packager,
-                environment: environment, cancellation: cancellation, parallel: settings.jobs, cache: cache
-              )
+              runner = workspace.runner(@stdout, @stderr, reporter, @packager, cancellation, settings.jobs)
               if settings.dry_run?
                 runner.preview(name)
-              elsif repository && commit
+              elsif repository && (commit = workspace.commit)
                 CommitStatus.new(repository, commit, name).track(@stderr) { runner.run(name) }
               else
                 runner.run(name)
               end
             else
-              list_workflows(builder.manifest.workflows)
+              list_workflows(workspace.builder.manifest.workflows)
             end
           end
         end
@@ -514,7 +549,8 @@ module Packager
       raise Error.new("hook install accepts at most one project directory") if args.size > 1
       project = args[0]? || "."
       # Reports an unknown workflow now instead of at the next push.
-      settings.open(project, @stdout, @stderr) { |builder| WorkflowPlan.new(builder.manifest.workflows, name) }
+      settings.open(project, @stdout, @stderr) { |workspace| WorkflowPlan.new(workspace.builder.manifest.workflows, name) }
+      Cancellation.trap { |cancellation| settings.pull_image(@stderr, cancellation) }
       path = PushHook.install(project, name, @packager, settings.common_arguments(project))
       @stdout.puts("installed #{path}")
       @stdout.puts("every push now runs the workflow #{name} first; packager hook uninstall stops that")
@@ -570,9 +606,11 @@ module Packager
       raise Error.new("timer install accepts --schedule only once") if schedules.size > 1
       schedule = schedules.first?.presence || raise Error.new("timer install requires --schedule, for example --schedule daily")
       project = args[0]? || "."
+      settings.check_container!
       settings.status_repository(project)
       # Reports an unknown workflow now rather than at the first run.
-      settings.open(project, @stdout, @stderr) { |builder| WorkflowPlan.new(builder.manifest.workflows, name) }
+      settings.open(project, @stdout, @stderr) { |workspace| WorkflowPlan.new(workspace.builder.manifest.workflows, name) }
+      Cancellation.trap { |cancellation| settings.pull_image(@stderr, cancellation) }
       path = Timer.install(project, name, schedule, @packager, settings.unattended_arguments(project))
       @stdout.puts("installed #{path}")
       @stdout.puts("#{name} now runs on the schedule #{schedule}; packager timer list shows the next run")
@@ -652,10 +690,11 @@ module Packager
       raise Error.new("runner install accepts at most one project directory") if args.size > 1
       project = args[0]? || "."
       # Reports an unknown workflow now rather than at the next commit.
-      settings.open(project, @stdout, @stderr) { |builder| WorkflowPlan.new(builder.manifest.workflows, name) }
+      settings.open(project, @stdout, @stderr) { |workspace| WorkflowPlan.new(workspace.builder.manifest.workflows, name) }
       remote = settings.remote(project, name, Cancellation.new)
       settings.status_repository(remote)
       branches = settings.existing_branches(remote)
+      Cancellation.trap { |cancellation| settings.pull_image(@stderr, cancellation) }
       path = RunnerService.install(project, name, remote.remote, branches, @packager, settings.runner_arguments(project, remote, branches))
       @stdout.puts("installed #{path}")
       @stdout.puts("#{name} now runs for new commits on #{branches.join(", ")} of #{remote.remote}; packager runner list shows the results")
@@ -714,13 +753,12 @@ module Packager
       Cancellation.trap do |cancellation|
         remote = settings.remote(project, name, cancellation)
         runner = Runner.new(name, remote, settings.branches, state, @stderr, settings.status_repository(remote), cancellation)
+        # A failed pull ends the service, which systemd restarts, instead of failing a commit.
+        settings.pull_image(@stderr, cancellation)
         runner.watch(settings.interval) do |commit|
           settings.revision = commit
-          settings.open(project, @stdout, @stderr) do |builder, environment, _, cache|
-            WorkflowRunner.new(
-              builder.root, builder.manifest, @stdout, @stderr, nil, @packager,
-              environment: environment, cancellation: cancellation, parallel: settings.jobs, cache: cache
-            ).run(name)
+          settings.open(project, @stdout, @stderr) do |workspace|
+            workspace.runner(@stdout, @stderr, nil, @packager, cancellation, settings.jobs).run(name)
           end
         end
       end
@@ -740,11 +778,8 @@ module Packager
           settings.revision = commit
           elapsed = Time.measure do
             # Standard output belongs to git push.
-            settings.open(project, @stderr, @stderr) do |builder, environment, _, cache|
-              WorkflowRunner.new(
-                builder.root, builder.manifest, @stderr, @stderr, nil, @packager,
-                environment: environment, cancellation: cancellation, parallel: settings.jobs, cache: cache
-              ).run(name)
+            settings.open(project, @stderr, @stderr) do |workspace|
+              workspace.runner(@stderr, @stderr, nil, @packager, cancellation, settings.jobs).run(name)
             end
           end
           results << {commit, "Passed in #{CommitStatus.duration(elapsed)}"}

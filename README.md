@@ -391,7 +391,7 @@ workflows:
 `directories` are stored after the workflow passes and restored before its first step as long as the contents of the `key` files stay the same. Both lists name paths relative to the project root, without wildcards.
 
 - Only runs with `--clean` or `--revision` use the cache, and push hooks, timers and runners that run this way. Other runs neither read nor write it.
-- Each manifest, workflow, and matrix combination has its own entries. An entry never changes: with the same key files, later runs restore the same contents.
+- Each manifest, workflow, matrix combination, and container image has its own entries. An entry never changes: with the same key files, later runs restore the same contents.
 - Nothing is stored after a run in which a step failed, even one with `continue-on-error`.
 - If one of the directories exists before the first step, because another workflow or matrix combination of the same run made it, the cache is neither read nor written.
 - Upgrading a compiler or a system library does not change the key. Add a file that names the version to `key`, or delete the cache.
@@ -483,6 +483,24 @@ packager run test --clean --status
 - The status contains the result and the duration, never output or error messages.
 - If the status cannot be set, the run fails.
 
+#### Containers
+
+`--container IMAGE` runs every step in a container instead of directly on your machine. It needs [Podman](https://podman.io), run as a normal user:
+
+```sh
+packager run test --clean --container docker.io/library/debian:stable-slim
+packager runner install test --container docker.io/library/debian:stable-slim
+```
+
+- `packager run` and `packager timer install` require `--clean` or `--revision` with it. Push hooks and runners always test a commit.
+- Steps see the checkout and the image, not your home directory or the repository. `.git` is read-only, and git commands on the project do not work in steps.
+- Every step gets a new container. Only the checkout and the variables written to `PACKAGER_ENV` carry over, so the image must contain the tools.
+- Steps get the variables of the workflow and its declared secrets, and nothing else from your environment.
+- Steps are root in the container, which is your user outside of it. Do not run Packager itself as root: root in the container is then root on your machine.
+- Steps can use the network.
+- A missing image is pulled. An existing one is never updated; run `podman pull IMAGE` for that.
+- A step that starts with `packager` uses the running Packager. The image must contain the libraries it needs.
+
 #### Push hook
 
 `packager hook install` runs a workflow before every `git push` from this repository:
@@ -509,7 +527,7 @@ packager timer uninstall test path/to/project
 ```
 
 - `--schedule` takes a systemd calendar expression. `systemd-analyze calendar 'Mon..Fri 09:00'` shows when one runs next. Runs may start up to a minute late.
-- `--config`, `--clean`, `--revision`, `--jobs`, and `--status` work as in `packager run`. Without `--clean` or `--revision` the workflow runs in the project directory as it is at that time.
+- `--config`, `--clean`, `--revision`, `--jobs`, `--container`, and `--status` work as in `packager run`. Without `--clean` or `--revision` the workflow runs in the project directory as it is at that time.
 - Each workflow of a project has at most one timer. Installing it again replaces the schedule and the options.
 - A run that was missed while the computer was off is caught up once. A run that is due while the previous one is still going starts when that one ends.
 - Steps get the `PATH` of the shell that installed the timer, but no other variables of that shell. Install the timer again after moving `packager` or changing `PATH`.
@@ -533,8 +551,8 @@ packager runner uninstall test
 - `--interval SECONDS` sets how often the runner asks, 60 by default and at least 10. While the remote cannot be reached, it asks less often, at most five minutes apart.
 - Each run uses a clean checkout of the commit, as `--revision` does. Your branches and working tree stay as they are.
 - When several commits arrive between two checks, only the newest one of each branch is tested. A commit that failed is not tested again, a run that was interrupted is.
-- `--status` sets the result as a commit status on GitHub or gitlab.com. `--jobs` and `--config` work as in `packager run`.
-- Steps run with your permissions. Watch only branches that people you trust can push to. Pull requests from forks are never tested.
+- `--status` sets the result as a commit status on GitHub or gitlab.com. `--jobs`, `--config`, and `--container` work as in `packager run`.
+- Steps run with your permissions, unless [`--container`](#containers) isolates them. Watch only branches that people you trust can push to. Pull requests from forks are never tested.
 - There is at most one runner per workflow and project. Installing it again replaces it. Reinstall it after moving the project.
 - The service uses the `PATH` of the shell that installed it. Pass secrets with `systemctl --user edit UNIT.service` and an `EnvironmentFile=` line.
 - `journalctl --user -u UNIT.service` shows the output. `packager runner list` shows the unit and the last result of each branch.
@@ -594,6 +612,7 @@ packager run test --clean
 packager run test --revision v1.0.0
 packager run test --jobs 4
 packager run test --clean --status
+packager run test --clean --container IMAGE
 packager hook install test
 packager hook uninstall
 packager timer install test --schedule daily

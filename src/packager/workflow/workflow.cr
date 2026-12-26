@@ -200,6 +200,11 @@ module Packager
       def initialize(@run : Array(String))
       end
 
+      # :nodoc:
+      def packager? : Bool
+        run.first? == "packager"
+      end
+
       # Returns a copy whose placeholders are replaced by the values of *leg*.
       #
       # :nodoc:

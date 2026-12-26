@@ -106,6 +106,7 @@ workflows:
 - `cache: { directories: [lib], key: [shard.lock] }` keeps directories between `--clean` and `--revision` runs while the contents of the key files stay the same. Both lists are required and hold literal relative paths. Entries never change for the same key. Nothing is stored after a failed step, even with `continue-on-error`, and the cache is not used when one of the directories exists before the first step. Compiler upgrades do not change the key. Do not cache committed directories or secrets.
 - `matrix` maps keys to lists of strings (`python: ["3.9", "3.13"]`) and runs the workflow once per combination. `{matrix.KEY}` is replaced in `run`, `name`, `directory`, `env` values, and `cache` paths.
 - `--jobs N` runs up to N workflows and matrix combinations at once; the default is 1. They share the project directory and must not write the same paths.
+- `--container IMAGE` runs every step in a new rootless Podman container that sees only the checkout. It requires `--clean` or `--revision`; push hooks and runners always have a commit. The image must contain the tools, git commands on the project do not work in steps, and only workflow variables and declared secrets are passed.
 - `run` is an argument array without implicit shell. `packager` as executable means the running binary; pass `--config` in that step when the manifest is not the default one.
 - `env` values must be strings (`PORT: "8080"`). Step values override workflow values. Names starting with `PACKAGER_` are reserved.
 - Steps receive `PACKAGER_PROJECT`, `PACKAGER_NAME`, `PACKAGER_VERSION`, `PACKAGER_WORKFLOW`, and `PACKAGER_ENV`.
@@ -113,8 +114,8 @@ workflows:
 - `secrets` lists names of environment variables that must be set. Their values are masked in output. Never write a secret value into the manifest.
 - `--status` sets the commit status `packager/WORKFLOW` through `gh` on GitHub or `glab` on gitlab.com; Tangled is not supported. It needs `--clean` or `--revision` and a commit that is already on the server. Statuses are visible to others, so use it only when the user asks.
 - `packager hook install NAME` writes a `pre-push` hook that tests the newest commit of each pushed branch or tag in a clean checkout and stops the push on failure. With `--status` it reports passed commits after the push. It changes the user's repository, so install it only when the user asks. `packager hook uninstall` removes it. A hook that was changed after its installation is neither replaced nor removed.
-- `packager timer install NAME --schedule WHEN` runs the workflow on a systemd calendar schedule (`daily`, `'Mon..Fri 09:00'`) with a user timer. It accepts `--config`, `--clean`, `--revision`, `--jobs`, and `--status`. `packager timer list` shows all timers with their next and last run, `packager timer uninstall NAME [PROJECT]` removes one. Steps get the `PATH` from the installation but no other shell variables.
-- `packager runner install NAME --branch BRANCH` installs a systemd user service that tests every new commit on that branch of the remote, wherever it was pushed from. It changes the user's machine and runs code from the remote with their permissions, so install it only when they ask. `packager runner list` shows the last results.
+- `packager timer install NAME --schedule WHEN` runs the workflow on a systemd calendar schedule (`daily`, `'Mon..Fri 09:00'`) with a user timer. It accepts `--config`, `--clean`, `--revision`, `--jobs`, `--container`, and `--status`. `packager timer list` shows all timers with their next and last run, `packager timer uninstall NAME [PROJECT]` removes one. Steps get the `PATH` from the installation but no other shell variables.
+- `packager runner install NAME --branch BRANCH` installs a systemd user service that tests every new commit on that branch of the remote, wherever it was pushed from. It changes the user's machine and runs code from the remote with their permissions unless `--container` isolates it, so install it only when they ask. `packager runner list` shows the last results.
 - `build` and `ci` never start workflows. Packager 0.5.0 and older reject manifests with `workflows`; later versions reject workflow fields they do not know.
 
 Workflow steps have the same trust boundary as actions.
@@ -133,6 +134,7 @@ packager run --list
 packager run release
 packager run test --clean
 packager run test --clean --status
+packager run test --clean --container IMAGE
 packager hook install test
 packager hook uninstall
 packager timer install test --schedule daily
