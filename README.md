@@ -795,7 +795,7 @@ pi install ./plugin
 - The panel shows the manifest, workflows, timers, runners, and the live output of the last run. It starts and stops runs, and hands a failed run to the agent.
 - The agent gets the tools `check`, `workflows`, `run`, `build`, `inspect`, and `verify`, and the skill that `packager skill` prints. `run` and `build` execute commands from the manifest.
 - After each edit of `packager.json` or `packager.yml` the manifest is checked, and the agent is told about an error.
-- One run is active at a time in a session. The end of the session stops it.
+- One run is active at a time in a session. The end of the session stops it. In Claude Code, `/clear` keeps it going and in the panel.
 - Nothing starts by itself. The agent is told to install push hooks, timers, and runners, and to use `--status`, only when you ask for it.
 
 ## Tests
