@@ -114,7 +114,7 @@ workflows:
 - A step appends `NAME=value` or `NAME<<END` … `END` lines to the file `$PACKAGER_ENV` to set variables for the later steps of the same workflow.
 - `secrets` lists names of environment variables that must be set. Their values are masked in output. Never write a secret value into the manifest.
 - `--status` sets the commit status `packager/WORKFLOW` through `gh` on GitHub or `glab` on gitlab.com; Tangled is not supported. It needs `--clean` or `--revision` and a commit that is already on the server. Statuses are visible to others, so use it only when the user asks.
-- `packager hook install NAME` writes a `pre-push` hook that tests the newest commit of each pushed branch or tag in a clean checkout and stops the push on failure. With `--status` it reports passed commits after the push. It changes the user's repository, so install it only when the user asks. `packager hook uninstall` removes it. A hook that was changed after its installation is neither replaced nor removed.
+- `packager hook install NAME` writes a `pre-push` hook that tests the newest commit of each pushed branch or tag in a clean checkout and stops the push on failure. With `--status` it reports passed commits after the push. It changes the user's repository, so install it only when the user asks. `packager hook uninstall` removes it, `packager hook show` tells what is installed. A hook that was changed after its installation is neither replaced nor removed.
 - `pushes: [{ refs: [refs/tags/v*], workflows: [publish], phase: after }]` at the manifest root maps pushed refs to workflows for `packager hook install --rules`. `phase` is `before` (default, failure stops the push) or `after` (in the background once the push has arrived, log in `packager-push.log` in the Git directory). `*` does not match a slash, `**` does. Steps read the ref from `PACKAGER_REF`. A pushed commit without the manifest runs nothing. Installing it changes the repository, so do it only when the user asks.
 - `packager timer install NAME --schedule WHEN` runs the workflow on a systemd calendar schedule (`daily`, `'Mon..Fri 09:00'`) with a user timer. It accepts `--config`, `--clean`, `--revision`, `--jobs`, `--container`, and `--status`. `packager timer list` shows all timers with their next and last run, `packager timer uninstall NAME [PROJECT]` removes one. Steps get the `PATH` from the installation but no other shell variables.
 - `packager runner install NAME --branch BRANCH` installs a systemd user service that tests every new commit on that branch of the remote, wherever it was pushed from. It changes the user's machine and runs code from the remote with their permissions unless `--container` isolates it, so install it only when they ask. `packager runner list` shows the last results.
@@ -142,6 +142,7 @@ packager hook install --rules
 packager run vendor --input tag=v1.2.0
 packager merge dist/*.run
 packager hook uninstall
+packager hook show --json
 packager timer install test --schedule daily
 packager timer list
 packager timer uninstall test

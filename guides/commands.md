@@ -51,6 +51,7 @@ packager run vendor --input tag=v1.2.0
 packager hook install test
 packager hook install --rules
 packager hook uninstall
+packager hook show --json
 packager timer install test --schedule daily
 packager timer list
 packager timer uninstall test

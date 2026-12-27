@@ -297,6 +297,10 @@ describe "inputs and results of pushed workflows" do
       status, stdout, stderr = run_cli(["hook", "install", "--rules", project, "--input", "level=2"])
       status.should eq(0), stdout + stderr
       File.read(File.join(project, ".git/hooks/pre-push")).should contain("level=2")
+      hook = Packager::PushHook.installed(project).should_not be_nil
+      hook.origin.packager?.should be_true
+      hook.workflow.should be_nil
+      hook.project.should eq(File.realpath(project))
 
       status, errors = pre_push(root, project, "unused", line, "--input", "level=2")
       status.should eq(0), errors

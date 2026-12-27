@@ -51,6 +51,37 @@ module Packager
       path
     end
 
+    # Who wrote a `pre-push` hook.
+    enum Origin
+      # Written by `PushHook.install`.
+      Packager
+      # Written by `PushHook.install` and edited afterwards.
+      Changed
+      # Not written by Packager.
+      Foreign
+    end
+
+    # The `pre-push` hook of a repository.
+    #
+    # *workflow* and *project* are only known for a hook of `Origin::Packager`;
+    # there, a missing *workflow* means that the hook follows the push rules of the manifest.
+    record Installed, path : String, origin : Origin, workflow : String?, project : String?
+
+    # Returns the `pre-push` hook of the repository that contains *project*, or `nil` when it has none.
+    def self.installed(project : String) : Installed?
+      root = File.realpath(project)
+      top = Git.locate(root)[0]
+      path = File.join(Git.path(root, "hooks"), "pre-push")
+      return unless File.info?(path, follow_symlinks: false)
+      origin = origin(path)
+      return Installed.new(path, origin, nil, nil) unless origin.packager?
+
+      # The command ends with: -- [WORKFLOW] DIRECTORY "$@". A quoted word may contain newlines.
+      words = Process.parse_arguments_posix(File.read(path).partition("\n#{MARKER}\n")[2])
+      workflow = words[-3] unless words[-3] == "--"
+      Installed.new(path, origin, workflow, Path[top].join(words[-2]).normalize.to_s)
+    end
+
     # A pushed ref of the remote and the commit it is to point to.
     record Update, ref : String, id : String, commit : String
 
@@ -72,12 +103,6 @@ module Packager
         updates << Update.new(ref, id, commit)
       end
       updates
-    end
-
-    private enum Origin
-      Packager
-      Changed
-      Foreign
     end
 
     private def self.origin(path : String) : Origin
