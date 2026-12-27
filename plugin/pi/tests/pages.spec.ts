@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { PanelPage, PanelView, Project, Workflow } from "../../claude/types";
-import { type PanelEvent, pageOf, reduce, workflowRows } from "../../shared/pages";
+import { confirmRows, type PanelEvent, pageOf, reduce, workflowRows } from "../../shared/pages";
 
 type Ready = Extract<Project, { state: "ready" }>;
 
@@ -16,6 +16,7 @@ const workflow = (name: string, more: Partial<Workflow> = {}): Workflow => ({
 
 const PROJECT = {
 	state: "ready",
+	manifest: { path: "/work/app/packager.json" },
 	workflows: [
 		workflow("publish", { inputs: { channel: { description: "Where to", default: null } }, secrets: ["TOKEN"] }),
 		workflow("ship", { needs: ["publish"], inputs: { note: { description: null, default: "none" } }, matrix: { arch: ["x64", "arm64"] } }),
@@ -34,7 +35,7 @@ function play(events: PanelEvent[], view = HOME, project = PROJECT) {
 
 const OPEN: PanelEvent = { kind: "open", workflow: "ship" };
 const input = (name: string, value: string): PanelEvent => ({ kind: "edit", ref: { input: name }, value });
-const option = (name: "revision" | "container" | "jobs", value: string): PanelEvent => ({ kind: "edit", ref: { option: name }, value });
+const option = (name: "revision" | "container" | "jobs" | "schedule" | "branches", value: string): PanelEvent => ({ kind: "edit", ref: { option: name }, value });
 const argsOf = (events: PanelEvent[]) => {
 	const { effect } = play([OPEN, input("channel", "beta"), ...events, { kind: "start" }]);
 	return effect?.kind === "run" ? effect.args : undefined;
@@ -88,7 +89,7 @@ test("a dry run shows its output and back keeps the values", () => {
 });
 
 test("the page shows secrets, matrix and the needed workflows", () => {
-	const draft = { workflow: "ship", inputs: { channel: "beta" }, revision: "", container: "", jobs: "" };
+	const draft = { workflow: "ship", inputs: { channel: "beta" }, revision: "", container: "", jobs: "", schedule: "", branches: "" };
 	const text = (isBusy: boolean) => workflowRows(PROJECT, draft, false, isBusy).map((row) => row.spans.map((each) => each.text).join("")).join("\n");
 	expect(text(false)).toContain("also runs publish");
 	expect(text(false)).toContain("TOKEN  not set in this session");
@@ -97,7 +98,7 @@ test("the page shows secrets, matrix and the needed workflows", () => {
 });
 
 test("the page of a workflow that is gone is the first page", () => {
-	const page: PanelPage = { kind: "workflow", draft: { workflow: "old", inputs: {}, revision: "", container: "", jobs: "" } };
+	const page: PanelPage = { kind: "workflow", draft: { workflow: "old", inputs: {}, revision: "", container: "", jobs: "", schedule: "", branches: "" } };
 	expect(pageOf(page, PROJECT)).toEqual({ kind: "home" });
 });
 
@@ -188,5 +189,61 @@ describe("artifacts page", () => {
 
 		const failed = packaged([{ kind: "printed", args, ok: false, text: "packager: no such file" }], step.view);
 		expect(failed.view.page).toMatchObject({ status: "failed", lines: ["packager: no such file"] });
+	});
+});
+
+describe("automation", () => {
+	const installs = (...events: PanelEvent[]) => {
+		const { page, clean } = packaged([OPEN, ...events]).view;
+		if (page.kind !== "workflow") throw new Error(`unexpected page ${page.kind}`);
+		const actionOf = (kind: string) => workflowRows(PACKAGED, page.draft, clean, false).find((row) => row.key === `form:install:${kind}`)?.action;
+		const argsFrom = (kind: string) => {
+			const action = actionOf(kind);
+			return action?.kind === "ask" ? action.args : undefined;
+		};
+		return { timer: argsFrom("timer"), runner: argsFrom("runner"), hook: argsFrom("hook") };
+	};
+	const BETA = input("channel", "beta");
+	const GIVEN = ["--input", "channel=beta"];
+
+	test("nothing can be installed without the required inputs", () => {
+		expect(installs(option("schedule", "daily"))).toEqual({ timer: undefined, runner: undefined, hook: undefined });
+	});
+
+	test("a timer needs a schedule and takes the clean checkout", () => {
+		expect(installs(BETA).timer).toBeUndefined();
+		expect(installs(BETA, option("schedule", "daily")).timer).toEqual(["timer", "install", "ship", "/work/app", "--schedule", "daily", ...GIVEN]);
+		expect(installs(BETA, option("schedule", "daily"), { kind: "clean" }).timer).toContain("--clean");
+	});
+
+	test("a runner takes its branches, and neither it nor the hook a checkout option", () => {
+		const { runner, hook } = installs(BETA, option("branches", "main, dev"), { kind: "clean" });
+		expect(runner).toEqual(["runner", "install", "ship", "/work/app", "--branch", "main", "--branch", "dev", ...GIVEN]);
+		expect(hook).toEqual(["hook", "install", "ship", "/work/app", ...GIVEN]);
+	});
+
+	const args = ["timer", "uninstall", "ship", "/work/app"];
+	const ASK: PanelEvent = { kind: "ask", title: "uninstall timer ship", args };
+
+	test("a change is shown first, with cancel in focus", () => {
+		const { view, effect } = packaged([ASK]);
+		expect(effect).toBeUndefined();
+		if (view.page.kind !== "confirm") throw new Error(`unexpected page ${view.page.kind}`);
+		const rows = confirmRows(view.page);
+		expect(rows.flatMap((row) => row.spans.map((each) => each.text))).toContain("packager timer uninstall ship /work/app");
+		expect(rows.flatMap((row) => (row.action === undefined ? [] : [row.action.kind]))).toEqual(["back", "confirm"]);
+
+		const left = packaged([{ kind: "back" }], view);
+		expect(left.effect).toBeUndefined();
+		expect(left.view.page).toEqual({ kind: "home" });
+	});
+
+	test("a confirmed change runs, then the panel reads the project again", () => {
+		const confirmed = packaged([ASK, { kind: "confirm" }]);
+		expect(confirmed.effect).toEqual({ kind: "print", args });
+
+		const printed: PanelEvent = { kind: "printed", args, ok: true, text: "done\n" };
+		expect(packaged([printed], confirmed.view).effect).toEqual({ kind: "refresh" });
+		expect(packaged([{ kind: "back" }, printed], confirmed.view).effect).toEqual({ kind: "refresh" });
 	});
 });

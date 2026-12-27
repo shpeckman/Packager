@@ -2,9 +2,10 @@
 // touches a host: `reduce` returns the next view and the effect that the host carries out.
 
 import type { BuildDraft, PanelPage, PanelView, Project, Run, RunDraft, Workflow } from '../claude/types'
+import { installArgs, isAutomation, type Installation } from './automation'
 import { folderOf, planOf, requiredInputs, secretsOf } from './packager'
 import { endedRows, runSpans, section, span } from './rows'
-import type { Action, Choice, FieldRef, Row } from './rows'
+import type { Action, Choice, FieldRef, Row, RunOption } from './rows'
 import { argsFor, TOOLS, type ToolSpec } from './tools'
 
 const [RUN, BUILD, INSPECT, VERIFY, MERGE] = ['run', 'build', 'inspect', 'verify', 'merge'].map(
@@ -21,6 +22,7 @@ export type PanelEffect =
   | { kind: 'run'; args: string[]; cwd?: string }
   | { kind: 'print'; args: string[] }
   | { kind: 'list'; folder: string }
+  | { kind: 'refresh' }
   | { kind: 'stop' }
   | { kind: 'fix'; id: number }
 
@@ -105,11 +107,18 @@ export function workflowRows(project: Ready, draft: RunDraft, clean: boolean, is
       : unset.length > 0
         ? `will be refused, not set: ${unset.join(', ')}`
         : ''
-  const option = (name: 'revision' | 'container' | 'jobs', placeholder: string): Row => ({
+  const option = (name: RunOption, placeholder: string): Row => ({
     key: `form:${name}`,
     spans: [span(`${name.padEnd(9)}  `)],
     field: { ref: { option: name }, value: draft[name], placeholder },
   })
+  const input = draftInput(draft, clean)
+  const install = (kind: Installation, label: string): Row => {
+    const made: Made =
+      missing.length > 0 ? { problem: `needs ${missing.join(', ')}` } : installArgs(kind, input, folderOf(project.manifest.path))
+    const args = 'problem' in made ? [] : made.args
+    return startRow(`form:install:${kind}`, label, { kind: 'ask', title: `${label} for ${workflow.name}`, args }, made)
+  }
 
   return [
     { key: 'form:title', spans: [span(workflow.name, 'title'), span(workflow.description && `  ${workflow.description}`, 'dim')] },
@@ -147,6 +156,13 @@ export function workflowRows(project: Ready, draft: RunDraft, clean: boolean, is
       option('revision', 'commit, branch or tag'),
       option('container', 'image; needs a clean checkout or a revision'),
       option('jobs', 'jobs at the same time'),
+    ]),
+    ...section('Automation', [
+      option('schedule', 'for a timer, such as daily or Mon 09:00'),
+      install('timer', 'install timer'),
+      option('branches', 'for a runner; default: the default branch'),
+      install('runner', 'install runner'),
+      install('hook', 'install push hook'),
     ]),
     { key: 'form:end', spans: [span('')] },
     { key: 'form:back', spans: [span('back', 'accent')], action: { kind: 'back' } },
@@ -265,6 +281,18 @@ export function artifactRows(project: Ready, page: Extract<PanelPage, { kind: 'a
   ]
 }
 
+/** The page that shows a command which changes the machine, before it runs. Cancel comes first, so it has the focus. */
+export function confirmRows({ title, args }: Extract<PanelPage, { kind: 'confirm' }>): Row[] {
+  return [
+    { key: 'confirm:title', spans: [span(title, 'title')] },
+    { key: 'confirm:command', spans: [span(`packager ${args.join(' ')}`)] },
+    { key: 'confirm:note', spans: [span('This changes what is installed on this machine.', 'warning')] },
+    { key: 'confirm:gap', spans: [span('')] },
+    { key: 'confirm:cancel', spans: [span('cancel', 'accent')], action: { kind: 'back' } },
+    { key: 'confirm:run', spans: [span('confirm', 'accent')], action: { kind: 'confirm' } },
+  ]
+}
+
 /** The page with the output of a short command. */
 export function outputRows(page: OutputPage): Row[] {
   return [
@@ -301,19 +329,24 @@ function withoutInput(draft: RunDraft, input: string): RunDraft {
   return { ...draft, inputs }
 }
 
-function runArgs(draft: RunDraft, view: PanelView, isDry: boolean): ReturnType<typeof argsFor> {
-  const { workflow, inputs, revision, container, jobs } = draft
-  const input = {
+/** What *draft* gives to a command, without the options left empty. */
+function draftInput(draft: RunDraft, clean: boolean): Record<string, unknown> {
+  const { workflow, inputs, revision, container, jobs, schedule, branches } = draft
+  return {
     workflow,
     inputs,
     // A revision is checked out cleanly anyway.
-    ...(view.clean && revision === '' ? { clean: true } : {}),
+    ...(clean && revision === '' ? { clean: true } : {}),
     ...(revision === '' ? {} : { revision }),
     ...(container === '' ? {} : { container }),
     ...(jobs === '' ? {} : { jobs: Number(jobs) }),
-    ...(isDry ? { dry_run: true } : {}),
+    ...(schedule === '' ? {} : { schedule }),
+    ...(branches === '' ? {} : { branches }),
   }
-  return argsFor(RUN, input, view.cwd)
+}
+
+function runArgs(draft: RunDraft, view: PanelView, isDry: boolean): Made {
+  return argsFor(RUN, { ...draftInput(draft, view.clean), ...(isDry ? { dry_run: true } : {}) }, view.cwd)
 }
 
 /**
@@ -326,9 +359,16 @@ export function reduce(view: PanelView, event: PanelEvent, project: Project): { 
 
   switch (event.kind) {
     case 'open':
-      return { view: show({ kind: 'workflow', draft: { workflow: event.workflow, inputs: {}, revision: '', container: '', jobs: '' } }) }
+      return { view: show({ kind: 'workflow', draft: { workflow: event.workflow, inputs: {}, revision: '', container: '', jobs: '', schedule: '', branches: '' } }) }
+    case 'ask':
+      return { view: show({ kind: 'confirm', title: event.title, args: event.args, back: page }) }
+    case 'confirm': {
+      if (page.kind !== 'confirm') return { view }
+      const { title, args, back } = page
+      return { view: show({ kind: 'output', title, args, status: 'running', lines: [], back }), effect: { kind: 'print', args } }
+    }
     case 'back':
-      return { view: show(page.kind === 'output' ? pageOf(page.back, project) : HOME) }
+      return { view: show(page.kind === 'output' || page.kind === 'confirm' ? pageOf(page.back, project) : HOME) }
     case 'edit':
       return page.kind === 'workflow' ? { view: show({ ...page, draft: edited(page.draft, event.ref, event.value) }) } : { view }
     case 'unset':
@@ -347,9 +387,10 @@ export function reduce(view: PanelView, event: PanelEvent, project: Project): { 
       return { view: show(output), effect: { kind: 'print', args } }
     }
     case 'printed': {
+      const after: { effect?: PanelEffect } = isAutomation(event.args) ? { effect: { kind: 'refresh' } } : {}
       // The user may have left the page, or opened another, before the command ended.
-      if (page.kind !== 'output' || page.status !== 'running' || page.args.join('\0') !== event.args.join('\0')) return { view }
-      return { view: show({ ...page, status: event.ok ? 'passed' : 'failed', lines: outputLines(event) }) }
+      if (page.kind !== 'output' || page.status !== 'running' || page.args.join('\0') !== event.args.join('\0')) return { view, ...after }
+      return { view: show({ ...page, status: event.ok ? 'passed' : 'failed', lines: outputLines(event) }), ...after }
     }
     case 'clean':
       return { view: { ...view, clean: !view.clean } }

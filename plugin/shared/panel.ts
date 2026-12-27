@@ -2,8 +2,9 @@
 // the action of the one that is pressed.
 
 import type { PanelView, Project, Run, Runner, Timer } from '../claude/types'
-import { requiredInputs } from './packager'
-import { artifactRows, buildRows, outputRows, pageOf, pastRunRows, workflowRows } from './pages'
+import { installRules, uninstallArgs } from './automation'
+import { describeHook, folderOf, requiredInputs } from './packager'
+import { artifactRows, buildRows, confirmRows, outputRows, pageOf, pastRunRows, workflowRows } from './pages'
 import { endedRows, runSpans, section, span } from './rows'
 import type { Action, Row } from './rows'
 import { isActive } from './run'
@@ -83,6 +84,26 @@ function runnerRows(runner: Runner): Row[] {
   })
 }
 
+type Ready = Extract<Project, { state: 'ready' }>
+
+// Packager refuses to remove what was changed by hand, so those rows offer nothing.
+function uninstall(kind: 'timer' | 'runner', { unit, workflow, project, changed }: Timer | Runner): Row[] {
+  if (changed) return []
+  const args = uninstallArgs(kind, project, workflow)
+  return [askRow(`${kind}:${unit}:uninstall`, `uninstall ${kind} ${workflow}`, args)]
+}
+
+function askRow(key: string, title: string, args: string[]): Row {
+  return { key, spans: [span(`  ${title}`, 'accent')], action: { kind: 'ask', title, args } }
+}
+
+function hookRows(hook: Ready['hook'], root: string): Row[] {
+  if (hook === 'unknown') return []
+  if (hook === null) return [askRow('hook:install', 'install push hook for the push rules', installRules(root))]
+  const row: Row = { key: 'hook', spans: [span(describeHook(hook, root), hook.origin === 'packager' ? 'text' : 'warning')] }
+  return hook.origin === 'packager' ? [row, askRow('hook:uninstall', 'uninstall push hook', uninstallArgs('hook', root))] : [row]
+}
+
 function homeRows(project: Project, run: Run | null, history: readonly Run[], logRows: number): Row[] {
   const rows = header(project)
   if (project.state === 'ready') {
@@ -106,8 +127,9 @@ function homeRows(project: Project, run: Run | null, history: readonly Run[], lo
         { key: 'build', spans: [span('build'), span('      choose formats, platforms and checks', 'dim')], action: { kind: 'open-build' } },
         { key: 'artifacts', spans: [span('artifacts'), span('  inspect, verify or merge built packages', 'dim')], action: { kind: 'open-artifacts' } },
       ]),
-      ...section('Timers', project.timers.map(timerRow)),
-      ...section('Runners', project.runners.flatMap(runnerRows)),
+      ...section('Timers', project.timers.flatMap(timer => [timerRow(timer), ...uninstall('timer', timer)])),
+      ...section('Runners', project.runners.flatMap(runner => [...runnerRows(runner), ...uninstall('runner', runner)])),
+      ...section('Push hook', hookRows(project.hook, folderOf(project.manifest.path))),
     )
     if (project.problem !== '') {
       rows.push(...section('Not listed', [{ key: 'unlisted', spans: [span(`timers or runners: ${project.problem}`, 'warning')] }]))
@@ -123,6 +145,7 @@ function homeRows(project: Project, run: Run | null, history: readonly Run[], lo
 function pageRows(project: Project, run: Run | null, history: readonly Run[], view: PanelView, logRows: number): Row[] {
   const page = pageOf(view.page, project)
   if (page.kind === 'output') return outputRows(page)
+  if (page.kind === 'confirm') return confirmRows(page)
   if (page.kind === 'build' && project.state === 'ready') return buildRows(project, page.draft, view.cwd, isActive(run))
   if (page.kind === 'artifacts' && project.state === 'ready') return artifactRows(project, page, view.cwd)
   if (page.kind === 'workflow' && project.state === 'ready') return workflowRows(project, page.draft, view.clean, isActive(run))

@@ -7,7 +7,10 @@ export type Tone = 'title' | 'text' | 'dim' | 'accent' | 'success' | 'warning' |
 export type Span = { text: string; tone: Tone }
 
 /** What a text field sets: an input of the workflow, or an option of the run. */
-export type FieldRef = { input: string } | { option: 'revision' | 'container' | 'jobs' }
+/** The options of a run or an installation that are typed in. */
+export type RunOption = 'revision' | 'container' | 'jobs' | 'schedule' | 'branches'
+
+export type FieldRef = { input: string } | { option: RunOption }
 /** A text field at the end of a row. *placeholder* stands in for an empty *value*. */
 export type Field = { ref: FieldRef; value: string; placeholder: string }
 
@@ -27,6 +30,8 @@ export type Action =
   | { kind: 'verify' }
   | { kind: 'merge' }
   | { kind: 'stop' }
+  | { kind: 'ask'; title: string; args: string[] }
+  | { kind: 'confirm' }
   | { kind: 'fix'; id: number }
   | { kind: 'show-run'; id: number }
   | { kind: 'again'; args: string[]; cwd: string }

@@ -48,6 +48,7 @@ const WITH_INPUTS = [
 
 // Answers the engine beneath the plugin. A run gives `pieces`, then waits for a signal.
 function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, pieces = [], workflows = WORKFLOWS }: Setup = {}) {
+  const answers: Record<string, unknown> = { check: MANIFEST, run: workflows, hook: null }
   const clock = mock.clock(on)
   const ran: string[][] = []
   const opened: string[][] = []
@@ -75,7 +76,8 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
     const args = e.argv.slice(1)
     ran.push([...args])
     const isFailed = args[0] === 'check' && checkError !== ''
-    const stdout = args[0] === 'check' ? JSON.stringify(MANIFEST) : args[0] === 'run' ? JSON.stringify(workflows) : '[]'
+    const command = args[0] ?? ''
+    const stdout = JSON.stringify(command in answers ? answers[command] : [])
     return {
       value: {
         exitCode: isFailed ? 1 : 0,
@@ -448,4 +450,24 @@ test('/packager:inspect prints without opening a run', async ($, on) => {
   expect(ran.filter(args => args[0] === 'inspect')).toHaveLength(1)
   expect(opened).toEqual([])
   expect((await $.command.run(typed('verify', 'dist/*'))).text).toBe('markdown command')
+})
+
+test('the push hook is installed only after it was confirmed', async ($, on) => {
+  const { opened, ran } = engine(on)
+  const installs = () => ran.filter(args => args.join(' ').startsWith('hook install --rules /w'))
+  const reads = () => ran.filter(args => args[0] === 'hook' && args[1] === 'show').length
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'hook:install' })
+  expect((await ui.find({ key: 'confirm:command' }))?.text).toMatch(/packager hook install --rules/)
+  await ui.press({ key: 'confirm:cancel' })
+  expect(installs()).toHaveLength(0)
+
+  await ui.press({ key: 'hook:install' })
+  const before = reads()
+  await ui.press({ key: 'confirm:run' })
+  expect(installs()).toHaveLength(1)
+  expect(reads()).toBeGreaterThan(before)
+  expect(opened).toEqual([])
+  await ui.unmount()
 })

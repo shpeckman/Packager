@@ -105,7 +105,7 @@ describe("panel", () => {
 			{ kind: "open", workflow: "test" },
 			{ kind: "open", workflow: "release" },
 			{ kind: "open", workflow: "test" },
-			{ kind: "open-artifacts" },
+			{ kind: "ask", title: "install push hook for the push rules", args: ["hook", "install", "--rules", "/work/app"] },
 		]);
 	});
 
@@ -119,7 +119,7 @@ describe("panel", () => {
 		expect(acted).toEqual([{ kind: "open", workflow: "release" }]);
 	});
 
-	const FORM: PanelPage = { kind: "workflow", draft: { workflow: "test", inputs: {}, revision: "", container: "", jobs: "" } };
+	const FORM: PanelPage = { kind: "workflow", draft: { workflow: "test", inputs: {}, revision: "", container: "", jobs: "", schedule: "", branches: "" } };
 	const needing = (): Project => {
 		const [first, second] = PROJECT.workflows;
 		const inputs = { channel: { description: "Where to", default: null }, note: { description: null, default: "" } };
@@ -202,7 +202,7 @@ describe("panel", () => {
 		panel.handleInput("\x1b[F");
 
 		expect(panel.render(WIDTH).length).toBeLessThanOrEqual(9);
-		expect(selected()).toContain("inspect, verify or merge");
+		expect(selected()).toContain("install push hook");
 	});
 
 	test("a long problem is wrapped, not cut", () => {
@@ -270,5 +270,50 @@ describe("history", () => {
 			panel.render(WIDTH);
 		}
 		expect(panel.render(WIDTH).join("\n")).toContain("run old1");
+	});
+});
+
+describe("automation rows", () => {
+	const TIMER = {
+		unit: "app-test.timer",
+		workflow: "test",
+		project: "/work/app",
+		missing: false,
+		schedule: "daily",
+		next_run: null,
+		last_run: "passed" as const,
+		changed: false,
+	};
+	const RUNNER = {
+		unit: "app-release.service",
+		workflow: "release",
+		project: "/work/app",
+		missing: false,
+		remote: "origin",
+		branches: ["main", "dev"],
+		active: true,
+		runs: {},
+		changed: false,
+	};
+	const HOOK = { path: "/work/app/.git/hooks/pre-push", origin: "packager" as const, workflow: "test", project: "/work/app" };
+	const offers = (change: object) => {
+		const { panel } = open({ ...PROJECT, ...change } as Project);
+		return panel.render(WIDTH).filter((line) => line.includes("uninstall")).length;
+	};
+
+	test("a runner with several branches is removed once", () => {
+		expect(offers({ runners: [RUNNER] })).toBe(1);
+	});
+
+	test("nothing is offered for units and hooks that packager refuses to remove", () => {
+		expect(offers({ timers: [TIMER], hook: HOOK })).toBe(2);
+		expect(offers({ timers: [{ ...TIMER, changed: true }], runners: [{ ...RUNNER, changed: true }] })).toBe(0);
+		expect(offers({ hook: { ...HOOK, origin: "changed" } })).toBe(0);
+		expect(offers({ hook: { ...HOOK, origin: "foreign", workflow: null, project: null } })).toBe(0);
+	});
+
+	test("an unreadable hook offers neither install nor removal", () => {
+		const { panel } = open({ ...PROJECT, hook: "unknown" } as Project);
+		expect(panel.render(WIDTH).join("\n")).not.toContain("push hook");
 	});
 });

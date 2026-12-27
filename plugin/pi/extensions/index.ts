@@ -102,6 +102,8 @@ export default function packager(pi: ExtensionAPI): void {
 			if ("problem" in started) context?.ui.notify(started.problem, "warning");
 		} else if (effect?.kind === "print") {
 			void printed(effect.args, view.cwd).then(act);
+		} else if (effect?.kind === "refresh") {
+			void refresh();
 		} else if (effect?.kind === "list") {
 			act({ kind: "listed", folder: effect.folder, files: filesIn(effect.folder) });
 		}

@@ -3,7 +3,7 @@
 
 import { messageOf } from './packager'
 
-type Input = Readonly<Record<string, unknown>>
+export type Input = Readonly<Record<string, unknown>>
 
 /**
  * What a call does: `reads` changes nothing, `writes` changes files without running code from
@@ -30,7 +30,7 @@ const PROJECT = text('Project folder. Default: the working folder.')
 const CONFIG = text('Manifest file, when it is not packager.json or packager.yml in the project folder.')
 
 // A value that starts with a dash would be read as an option.
-function value(input: Input, key: string): string | undefined {
+export function value(input: Input, key: string): string | undefined {
   const given = input[key]
   if (given === undefined || given === null || given === '') return undefined
   if (typeof given !== 'string') throw new Error(`${key} must be a string`)
@@ -38,7 +38,7 @@ function value(input: Input, key: string): string | undefined {
   return given
 }
 
-function required(input: Input, key: string): string {
+export function required(input: Input, key: string): string {
   const given = value(input, key)
   if (given === undefined) throw new Error(`${key} is required`)
   return given
@@ -56,14 +56,21 @@ function artifacts(input: Input): string[] {
   return given
 }
 
-function option(input: Input, key: string, name = `--${key}`): string[] {
+export function option(input: Input, key: string, name = `--${key}`): string[] {
   const given = value(input, key)
   return given === undefined ? [] : [name, given]
 }
 
+export function jobs(input: Input): string[] {
+  const given = input['jobs']
+  if (given === undefined) return []
+  if (!(Number.isInteger(given) && (given as number) > 0)) throw new Error('jobs must be a whole number above 0')
+  return ['--jobs', String(given)]
+}
+
 // The workflow's inputs as `--input NAME=VALUE`. A value may be empty or start with a dash,
 // since it is never an argument of its own.
-function inputs(input: Input): string[] {
+export function inputs(input: Input): string[] {
   const given = input['inputs'] ?? {}
   if (typeof given !== 'object' || Array.isArray(given)) throw new Error('inputs must be an object of strings')
   return Object.entries(given).flatMap(([name, content]) => {
@@ -200,24 +207,18 @@ export const TOOLS: readonly ToolSpec[] = [
       additionalProperties: false,
     },
     effect: 'runs',
-    args: (input, cwd) => {
-      const jobs = input['jobs']
-      if (jobs !== undefined && !(Number.isInteger(jobs) && (jobs as number) > 0)) {
-        throw new Error('jobs must be a whole number above 0')
-      }
-      return [
-        'run',
-        required(input, 'workflow'),
-        project(input, cwd),
-        ...option(input, 'config'),
-        ...inputs(input),
-        ...(input['clean'] === true ? ['--clean'] : []),
-        ...option(input, 'revision'),
-        ...option(input, 'container'),
-        ...(jobs === undefined ? [] : ['--jobs', String(jobs)]),
-        ...(input['dry_run'] === true ? ['--dry-run'] : []),
-      ]
-    },
+    args: (input, cwd) => [
+      'run',
+      required(input, 'workflow'),
+      project(input, cwd),
+      ...option(input, 'config'),
+      ...inputs(input),
+      ...(input['clean'] === true ? ['--clean'] : []),
+      ...option(input, 'revision'),
+      ...option(input, 'container'),
+      ...jobs(input),
+      ...(input['dry_run'] === true ? ['--dry-run'] : []),
+    ],
   },
 ]
 
@@ -238,7 +239,7 @@ export function runTitle(args: readonly string[]): string {
 }
 
 /** The command line for a call, or the reason why its input is refused. */
-export function argsFor(tool: ToolSpec, input: Input, cwd: string): { args: string[] } | { problem: string } {
+export function argsFor(tool: Pick<ToolSpec, 'args'>, input: Input, cwd: string): { args: string[] } | { problem: string } {
   try {
     return { args: tool.args(input, cwd) }
   } catch (error) {

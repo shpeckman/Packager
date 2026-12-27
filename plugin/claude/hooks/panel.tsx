@@ -35,6 +35,9 @@ async function act($: EngineInterface, event: PanelEvent): Promise<void> {
       return act($, { kind: 'listed', folder: effect.folder, files: await filesIn($, effect.folder) })
     case 'print':
       return act($, { kind: 'printed', args: effect.args, ...(await printed($, effect.args, view.cwd)) })
+    case 'refresh':
+      await refresh($)
+      return
     case 'stop':
       await stop($)
       return

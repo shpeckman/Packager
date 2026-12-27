@@ -109,6 +109,7 @@ async function start(check: Answer = answer({ ...MANIFEST, path: `${folder}/pack
 		exec: async (_: string, args: string[]) => {
 			executed.push(args);
 			if (args[0] === "check") return state.check;
+			if (args[0] === "hook" && args[1] === "show") return answer(null);
 			return answer([]);
 		},
 		registerTool: (tool: any) => void (tools[tool.name] = tool),
@@ -377,5 +378,25 @@ describe("tools", () => {
 		const result = await pi.call("packager_run", { workflow: "pass" }, AbortSignal.abort());
 		expect(result.isError).toBe(true);
 		expect(pi.statuses.filter(Boolean)).toEqual([]);
+	});
+
+	test("installs the push hook only after it was confirmed", async () => {
+		const pi = await start();
+		await pi.shortcuts["alt+k"].handler(pi.ctx);
+		await until(() => pi.panels.length === 1);
+		const shows = (label: string) => pi.panels[0].render(120).findIndex((line: string) => line.includes(label));
+		const click = (label: string) => pi.panels[0].handleMouse({ type: "click", button: "left", x: 3, y: shows(label) });
+		const command = ["hook", "install", "--rules", folder];
+		const reads = () => pi.executed.filter((args) => args[0] === "hook" && args[1] === "show").length;
+
+		await until(() => shows("install push hook") > -1);
+		click("install push hook");
+		await until(() => shows("packager hook install --rules") > -1);
+		expect(pi.executed).not.toContainEqual(command);
+
+		const before = reads();
+		click("confirm");
+		await until(() => reads() > before);
+		expect(pi.executed).toContainEqual(command);
 	});
 });

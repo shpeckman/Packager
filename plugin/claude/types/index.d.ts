@@ -111,6 +111,8 @@ export type PanelPage =
   | { kind: 'run'; id: number }
   | { kind: 'build'; draft: BuildDraft }
   | { kind: 'artifacts'; isListed: boolean; files: string[]; chosen: string[] }
+  /** Asks before a command that changes the user's machine. */
+  | { kind: 'confirm'; title: string; args: string[]; back: PanelPage }
   | { kind: 'output'; title: string; args: string[]; status: 'running' | 'passed' | 'failed'; lines: string[]; back: PanelPage }
 
 /** What the build page starts: the checked formats, platforms and checks. */
@@ -123,6 +125,10 @@ export type RunDraft = {
   revision: string
   container: string
   jobs: string
+  /** When a timer for the workflow is to run. */
+  schedule: string
+  /** The branches a runner is to watch, separated by spaces. */
+  branches: string
 }
 
 declare module 'claude-code' {
