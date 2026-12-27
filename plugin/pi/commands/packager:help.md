@@ -7,7 +7,8 @@ Reply with exactly the help text below in one `text` code block, and nothing els
 packager: build, test and package the project from its manifest
 
 PROJECT
-  /packager:panel            open or close the panel: workflows, builds, timers, runners
+  /packager:panel            open or close the panel: workflows, builds, artifacts,
+                             timers, runners, push hook and the last runs
                              (alt+k opens, focuses and closes it)
   /packager:check            validate the manifest and list what it defines
   /packager:init [PROJECT]   create a manifest that fits the project
@@ -20,6 +21,12 @@ RUNS (one at a time, output in the panel)
   /packager:ci               build and verify
   /packager:stop             stop the active run
 
+PACKAGES
+  /packager:inspect FILE     show the contents of a built package
+  /packager:verify FILE...   check built packages
+  /packager:merge FILE...    combine packages of several machines into one release
+
 The agent has the same abilities as tools. A manifest is checked after every edit.
-Push hooks, timers and runners are installed only when you ask for them.
+Push hooks, timers and runners are installed only when you ask for them or confirm
+it in the panel.
 ```
