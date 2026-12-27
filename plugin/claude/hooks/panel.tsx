@@ -1,9 +1,11 @@
 import type { EngineInterface, On, ThemeKey } from 'claude-code'
 
+import { artifactsOf } from '../../shared/artifacts'
 import { failurePrompt } from '../../shared/failures'
 import { describe } from '../../shared/packager'
 import { fit, panelRows } from '../../shared/panel'
 import type { PanelEvent } from '../../shared/pages'
+import type { Artifact } from '../types'
 import type { Row, Tone } from '../../shared/panel'
 import { fixPrompt, isActive, lastLine } from '../../shared/run'
 import { cli, execute } from './cli'
@@ -40,7 +42,7 @@ async function act($: EngineInterface, event: PanelEvent): Promise<void> {
       return
     }
     case 'list':
-      return act($, { kind: 'listed', folder: effect.folder, files: await filesIn($, effect.folder) })
+      return act($, { kind: 'listed', folder: effect.folder, files: await artifactsIn($, effect.folder) })
     case 'print':
       return act($, { kind: 'printed', args: effect.args, ...(await printed($, effect.args, view.cwd)) })
     case 'refresh':
@@ -72,10 +74,10 @@ async function printed($: EngineInterface, args: string[], cwd: string): Promise
   }
 }
 
-/** The names of the files in a folder; none when the folder cannot be read. */
-async function filesIn($: EngineInterface, folder: string): Promise<string[]> {
+/** The built packages in a folder; none when the folder cannot be read. */
+async function artifactsIn($: EngineInterface, folder: string): Promise<Artifact[]> {
   try {
-    return (await $.fs.list(folder)).map(entry => entry.name)
+    return await artifactsOf(await $.fs.list(folder), async name => $.fs.read(`${folder}/${name}`))
   } catch {
     return []
   }

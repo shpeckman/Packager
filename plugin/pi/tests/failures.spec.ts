@@ -57,6 +57,12 @@ describe("failed timer and runner runs", () => {
 		expect(newFailures(project([FAILED]), project([again]))).toHaveLength(1);
 	});
 
+	test("a timer that was just installed reports no old failure", () => {
+		const again = { ...FAILED, next_run: "Tue 2026-12-29 00:00:00 CET" };
+		expect(newFailures(project([FAILED]), project([{ ...again, schedule: "weekly" }]))).toEqual([]);
+		expect(newFailures(project([]), project([again]))).toEqual([]);
+	});
+
 	test("runners fail per branch and run", () => {
 		const before = project([], [failedOn("main", "2026-12-27T01:00:00Z")]);
 		expect(newFailures(before, project([], [failedOn("main", "2026-12-27T01:00:00Z")]))).toEqual([]);

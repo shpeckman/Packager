@@ -2,7 +2,8 @@
 // touches a host: `reduce` returns the next view and the effect that the host carries out.
 
 import type { Failure } from './failures'
-import type { BuildDraft, PanelPage, PanelView, Project, Run, RunDraft, Workflow } from '../claude/types'
+import type { Artifact, BuildDraft, PanelPage, PanelView, Project, Run, RunDraft, Workflow } from '../claude/types'
+import { artifactNote } from './artifacts'
 import { installArgs, isAutomation, type Installation } from './automation'
 import { folderOf, planOf, requiredInputs, secretsOf } from './packager'
 import { endedRows, runSpans, section, span } from './rows'
@@ -13,7 +14,6 @@ import { argsFor, TOOLS, type ToolSpec } from './tools'
 const [RUN, BUILD, INSPECT, VERIFY, MERGE] = ['run', 'build', 'inspect', 'verify', 'merge'].map(
   name => TOOLS.find(tool => tool.name === name)!,
 ) as [ToolSpec, ToolSpec, ToolSpec, ToolSpec, ToolSpec]
-const ARTIFACT = /\.(run|tar\.gz|zip)$/
 
 type Ready = Extract<Project, { state: 'ready' }>
 type OutputPage = Extract<PanelPage, { kind: 'output' }>
@@ -34,7 +34,7 @@ export type PanelEffect =
 export type PanelEvent =
   | Action
   | { kind: 'printed'; args: string[]; ok: boolean; text: string }
-  | { kind: 'listed'; folder: string; files: string[] }
+  | { kind: 'listed'; folder: string; files: Artifact[] }
 
 const HOME: PanelPage = { kind: 'home' }
 const OUTPUT_TONES = { running: 'accent', passed: 'success', failed: 'error' } as const
@@ -274,7 +274,10 @@ export function artifactRows(project: Ready, page: Extract<PanelPage, { kind: 'a
   return [
     ...section(`Artifacts in ${outputFolder(project)}`, page.files.length === 0
       ? [{ key: 'artifacts:empty', spans: [span(empty, 'dim')] }]
-      : page.files.map(name => checkbox(`artifacts:file:${name}`, page.chosen.includes(name), { kind: 'artifact', name }))),
+      : page.files.map(file => {
+          const { name } = file
+          return checkbox(`artifacts:file:${name}`, page.chosen.includes(name), { kind: 'artifact', name }, artifactNote(file))
+        })),
     ...section('With the chosen ones', [
       startRow('artifacts:inspect', 'inspect', { kind: 'inspect' }, made('inspect')),
       startRow('artifacts:verify', 'verify ', { kind: 'verify' }, made('verify')),
@@ -408,8 +411,9 @@ export function reduce(view: PanelView, event: PanelEvent, project: Project): { 
       }
     case 'listed': {
       if (page.kind !== 'artifacts' || project.state !== 'ready' || event.folder !== outputFolder(project)) return { view }
-      const files = event.files.filter(file => ARTIFACT.test(file)).sort()
-      return { view: show({ ...page, isListed: true, files, chosen: page.chosen.filter(file => files.includes(file)) }) }
+      const { files } = event
+      const names = new Set(files.map(({ name }) => name))
+      return { view: show({ ...page, isListed: true, files, chosen: page.chosen.filter(name => names.has(name)) }) }
     }
     case 'toggle':
       return { view: show(toggle(page, event.choice)) }

@@ -271,6 +271,18 @@ describe("history", () => {
 		}
 		expect(panel.render(WIDTH).join("\n")).toContain("run old1");
 	});
+
+	test("the output of a command scrolls to its end", () => {
+		const lines = Array.from({ length: 60 }, (_, index) => `line ${index}.`);
+		const page = { kind: "output" as const, title: "inspect", args: ["inspect"], status: "passed" as const, lines, back: { kind: "home" as const } };
+		const { panel } = open(PROJECT, null, 20, page);
+		expect(panel.render(WIDTH).join("\n")).not.toContain("line 59.");
+		for (let i = 0; i < 80; i++) {
+			panel.handleInput("down");
+			panel.render(WIDTH);
+		}
+		expect(panel.render(WIDTH).join("\n")).toContain("line 59.");
+	});
 });
 
 describe("automation rows", () => {

@@ -1,11 +1,13 @@
 // Packager in pi: a panel, live runs, tools for the model and a check after manifest edits.
 
-import { readdirSync, readFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Text, type OverlayHandle } from "@earendil-works/pi-tui";
 
+import { artifactsOf } from "../../shared/artifacts";
 import { type Failure, failureNotice, failurePrompt, hasAutomation, newFailures, WATCH_INTERVAL } from "../../shared/failures";
 import { reduce, type PanelEvent } from "../../shared/pages";
 import type { PanelView } from "../../shared/panel";
@@ -35,6 +37,12 @@ function filesIn(folder: string): string[] {
 	} catch {
 		return [];
 	}
+}
+
+/** The built packages in a folder; none when the folder cannot be read. */
+function artifactsIn(folder: string) {
+	const entries = filesIn(folder).map((name) => ({ name, size: statSync(join(folder, name), { throwIfNoEntry: false })?.size ?? 0 }));
+	return artifactsOf(entries, (name) => readFile(join(folder, name), "utf8"));
 }
 
 const answer = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: {}, isError });
@@ -122,7 +130,8 @@ export default function packager(pi: ExtensionAPI): void {
 		} else if (effect?.kind === "refresh") {
 			void refresh();
 		} else if (effect?.kind === "list") {
-			act({ kind: "listed", folder: effect.folder, files: filesIn(effect.folder) });
+			const { folder } = effect;
+			void artifactsIn(folder).then((files) => act({ kind: "listed", folder, files }));
 		}
 		redraw?.();
 	}

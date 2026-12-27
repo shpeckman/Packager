@@ -59,7 +59,11 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
   const queue = [...pieces]
   let release: (() => void) | undefined
 
-  on('fs.read', () => ({ value: '# Packager\n\n```text\nhelp text\n```\n' }))
+  on('fs.read', (_, e) => ({
+    value: e.path.endsWith('.run.sha256')
+      ? `${'ab'.repeat(32)}  demo-1.2.3.run\n`
+      : '# Packager\n\n```text\nhelp text\n```\n',
+  }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.cwd', () => ({ value: '/w' }))
@@ -420,6 +424,8 @@ test('the artifacts page lists the output folder and verifies the chosen artifac
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'artifacts' })
   expect(listed.at(-1)).toBe('/w/dist')
+  expect((await ui.find({ key: 'artifacts:file:demo-1.2.3.run' }))?.text).toMatch(/1 bytes +sha256 abababababab/)
+  expect((await ui.find({ key: 'artifacts:file:demo-1.2.3.zip' }))?.text).toMatch(/no checksum/)
   expect(await ui.find({ key: 'artifacts:file:demo-1.2.3.zip' })).toBeDefined()
   expect(await ui.find({ key: 'artifacts:file:demo-1.2.3.run.sha256' })).toBeUndefined()
 

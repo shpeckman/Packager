@@ -109,13 +109,16 @@ export type Run = {
 /** What the panel shows: the project's folder, whether runs use a clean checkout, and the last run. */
 export type PanelView = { cwd: string; clean: boolean; page: PanelPage }
 
+/** A built package in the output folder; *sha256* comes from the checksum file beside it. */
+export type Artifact = { name: string; bytes: number; sha256: string | null }
+
 /** One page of the panel. */
 export type PanelPage =
   | { kind: 'home' }
   | { kind: 'workflow'; draft: RunDraft }
   | { kind: 'run'; id: number }
   | { kind: 'build'; draft: BuildDraft }
-  | { kind: 'artifacts'; isListed: boolean; files: string[]; chosen: string[] }
+  | { kind: 'artifacts'; isListed: boolean; files: Artifact[]; chosen: string[] }
   /** Asks before a command that changes the user's machine. */
   | { kind: 'confirm'; title: string; args: string[]; back: PanelPage }
   | { kind: 'output'; title: string; args: string[]; status: 'running' | 'passed' | 'failed'; lines: string[]; back: PanelPage }

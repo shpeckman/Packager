@@ -50,7 +50,10 @@ export function newFailures(before: Project, after: Project): Failure[] {
   if (before.state !== 'ready' || after.state !== 'ready') return []
   if (before.problem !== '' || before.manifest.path !== after.manifest.path) return []
   const known = new Set(failuresOf(before).map(({ id }) => id))
-  return failuresOf(after).filter(({ id }) => !known.has(id))
+  // A timer that is new or has another schedule was just installed: its last run is an old one.
+  const schedules = new Map(before.timers.map(({ unit, schedule }) => [unit, schedule]))
+  const timers = after.timers.filter(({ unit, schedule }) => schedules.has(unit) && schedules.get(unit) === schedule)
+  return failuresOf({ ...after, timers }).filter(({ id }) => !known.has(id))
 }
 
 /** One line that tells the user about a new failure. */

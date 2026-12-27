@@ -144,12 +144,12 @@ describe("build page", () => {
 
 describe("artifacts page", () => {
 	const DIST = "/work/app/dist";
-	const listed: PanelEvent = { kind: "listed", folder: DIST, files: ["b.zip", "b.zip.sha256", "SHA256SUMS", "a.run", "c.tar.gz"] };
+	const listed: PanelEvent = { kind: "listed", folder: DIST, files: ["a.run", "b.zip", "c.tar.gz"].map((name) => ({ name, bytes: 1, sha256: null })) };
 	const open = () => packaged([{ kind: "open-artifacts" }, listed]).view;
 
 	test("lists the packages of the output folder", () => {
 		expect(packaged([{ kind: "open-artifacts" }]).effect).toEqual({ kind: "list", folder: DIST });
-		expect(open().page).toMatchObject({ kind: "artifacts", isListed: true, files: ["a.run", "b.zip", "c.tar.gz"], chosen: [] });
+		expect(open().page).toMatchObject({ kind: "artifacts", isListed: true, files: [{ name: "a.run" }, { name: "b.zip" }, { name: "c.tar.gz" }], chosen: [] });
 		const other = packaged([{ kind: "open-artifacts" }, { ...listed, folder: "/other/dist" } as PanelEvent]).view;
 		expect(other.page).toMatchObject({ isListed: false, files: [] });
 	});
