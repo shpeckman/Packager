@@ -1,5 +1,8 @@
 // The building blocks of the panel: rows of toned text, and what a row can do.
 
+import type { Run, RunStatus } from '../claude/types'
+import { duration } from './run'
+
 export type Tone = 'title' | 'text' | 'dim' | 'accent' | 'success' | 'warning' | 'error'
 export type Span = { text: string; tone: Tone }
 
@@ -19,7 +22,9 @@ export type Action =
   | { kind: 'build' }
   | { kind: 'ci' }
   | { kind: 'stop' }
-  | { kind: 'fix' }
+  | { kind: 'fix'; id: number }
+  | { kind: 'show-run'; id: number }
+  | { kind: 'again'; args: string[]; cwd: string }
 
 /** *key* is unique in the panel and stays the same while the panel changes. A row has an action, a field or neither. */
 export type Row = { key: string; spans: Span[]; action?: Action; field?: Field }
@@ -52,6 +57,34 @@ export function fit(spans: readonly Span[], width: number): Span[] {
     kept.push({ text: part, tone })
   }
   return kept
+}
+
+const RUN_TONES: Record<RunStatus, Tone> = {
+  running: 'accent',
+  stopping: 'warning',
+  passed: 'success',
+  failed: 'error',
+  stopped: 'warning',
+}
+
+/** The title, status and duration of *run*. */
+export function runSpans(run: Run, titleTone: Tone = 'title'): Span[] {
+  const time = duration(run)
+  return [span(run.title, titleTone), span(` ${run.status}`, RUN_TONES[run.status]), span(time && ` ${time}`, 'dim')]
+}
+
+/** What can be done about an ended run: ask for a repair when it failed, and start it again unless *isBusy*. */
+export function endedRows(run: Run, isBusy: boolean): Row[] {
+  const rows: Row[] = []
+  if (run.status === 'failed') {
+    rows.push({ key: 'fix', spans: [span('fix', 'accent'), span('  ask the agent to repair it', 'dim')], action: { kind: 'fix', id: run.id } })
+  }
+  rows.push({
+    key: 'again',
+    spans: [span('run again', isBusy ? 'dim' : 'accent'), span(`  packager ${run.args.join(' ')}`, 'dim')],
+    ...(isBusy ? {} : { action: { kind: 'again', args: run.args, cwd: run.cwd } as const }),
+  })
+  return rows
 }
 
 /** *rows* under a title, or nothing when there are none. */

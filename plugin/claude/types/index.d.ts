@@ -108,6 +108,7 @@ export type PanelView = { cwd: string; clean: boolean; page: PanelPage }
 export type PanelPage =
   | { kind: 'home' }
   | { kind: 'workflow'; draft: RunDraft }
+  | { kind: 'run'; id: number }
   | { kind: 'output'; title: string; args: string[]; status: 'running' | 'passed' | 'failed'; lines: string[]; back: PanelPage }
 
 /** What the user filled in for a run. *inputs* holds only given values: an empty text is a value, a missing name is not. */
@@ -124,6 +125,7 @@ declare module 'claude-code' {
     packager: {
       project: Shaped<Project>
       run: Shaped<Run | null>
+      history: Shaped<Run[]>
       view: Shaped<PanelView>
     }
   }

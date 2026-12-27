@@ -9,7 +9,7 @@ import { Box, Text, type OverlayHandle } from "@earendil-works/pi-tui";
 import { reduce, type PanelEvent } from "../../shared/pages";
 import type { PanelView } from "../../shared/panel";
 import { BINARY, describe, errorOf, folderOf, isManifest, messageOf, readProject, type Output, type Project } from "../../shared/packager";
-import { fixPrompt, isActive, lastLine, report, summary, type Run } from "../../shared/run";
+import { fixPrompt, isActive, lastLine, remember, report, summary, type Run } from "../../shared/run";
 import { argsFor, isPrinting, NEEDS_SHELL, TOOLS, type ToolSpec } from "../../shared/tools";
 import { PackagerPanel, SHORTCUT } from "./panel";
 import { Runs } from "./runs";
@@ -37,7 +37,9 @@ export default function packager(pi: ExtensionAPI): void {
 	let hasManifest = false;
 	let loaded: Promise<void> = Promise.resolve();
 	let reads = 0;
-	let status: Run["status"] | undefined;
+	let history: Run[] = [];
+	// The run and status that were announced last.
+	let announced = "";
 	let panel: PackagerPanel | undefined;
 	let handle: OverlayHandle | undefined;
 	let closePanel: (() => void) | undefined;
@@ -45,13 +47,16 @@ export default function packager(pi: ExtensionAPI): void {
 
 	const runs = new Runs((run) => {
 		redraw?.();
-		if (run.status === status || ended.signal.aborted) return;
-		status = run.status;
+		const state = `${run.id} ${run.status}`;
+		if (state === announced || ended.signal.aborted) return;
+		announced = state;
 		const ui = context?.ui;
 		// Typed as boolean, because the guard would leave no type for a finished run.
 		const active: boolean = isActive(run);
 		ui?.setStatus(NAME, active ? `${summary(run)} (${SHORTCUT})` : undefined);
 		if (active) return;
+		history = remember(history, run);
+		redraw?.();
 		ui?.notify(summary(run), run.status === "failed" ? "error" : "info");
 		void refresh();
 	});
@@ -80,10 +85,11 @@ export default function packager(pi: ExtensionAPI): void {
 		if (effect?.kind === "stop") {
 			runs.stop();
 		} else if (effect?.kind === "fix") {
-			if (runs.current !== null) pi.sendUserMessage(fixPrompt(runs.current), { deliverAs: "followUp" });
+			const run = [runs.current, ...history].find((each) => each?.id === effect.id);
+			if (run) pi.sendUserMessage(fixPrompt(run), { deliverAs: "followUp" });
 			focus(false);
 		} else if (effect?.kind === "run") {
-			const started = runs.launch(effect.args, view.cwd);
+			const started = runs.launch(effect.args, effect.cwd ?? view.cwd);
 			if ("problem" in started) context?.ui.notify(started.problem, "warning");
 		} else if (effect?.kind === "print") {
 			void printed(effect.args, view.cwd).then(act);
@@ -118,7 +124,7 @@ export default function packager(pi: ExtensionAPI): void {
 				(tui, theme, keys, done) => {
 					closePanel = () => done();
 					redraw = () => tui.requestRender();
-					panel = new PackagerPanel(tui, theme, keys, () => ({ project, run: runs.current, view }), {
+					panel = new PackagerPanel(tui, theme, keys, () => ({ project, run: runs.current, history, view }), {
 						act,
 						refresh: () => void refresh(),
 						focusChat: () => focus(false),

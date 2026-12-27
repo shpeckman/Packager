@@ -8,7 +8,7 @@ import { fixPrompt, isActive, lastLine } from '../../shared/run'
 import { cli } from './cli'
 import { errorOf, messageOf } from '../../shared/packager'
 import { showAgain, start, stop } from './runs'
-import { applyEvent, PANE, refresh, showHome, shownProject, shownRun, shownView } from './state'
+import { applyEvent, PANE, refresh, showHome, shownHistory, shownProject, shownRun, shownView } from './state'
 
 const LOG_ROWS = 30
 
@@ -27,7 +27,7 @@ async function act($: EngineInterface, event: PanelEvent): Promise<void> {
   if (problem !== undefined) $.ui.toast(problem)
   switch (effect?.kind) {
     case 'run': {
-      const started = await start($, effect.args, view.cwd)
+      const started = await start($, effect.args, effect.cwd ?? view.cwd)
       if ('problem' in started) $.ui.toast(started.problem)
       return
     }
@@ -37,8 +37,8 @@ async function act($: EngineInterface, event: PanelEvent): Promise<void> {
       await stop($)
       return
     case 'fix': {
-      const run = await shownRun($)
-      if (run === null) return
+      const run = [await shownRun($), ...(await shownHistory($))].find(each => each?.id === effect.id)
+      if (!run) return
       // Not awaited: it resolves only once the session is idle.
       void $.prompt.submit({ text: fixPrompt(run), consent: `The user pressed "fix" on the failed ${run.title}` }).catch(() => {})
     }
@@ -78,7 +78,7 @@ export function registerPanel(on: On): void {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Input, Text } = $.ui.resolve(e)
     const width = Math.max(20, e.props.bodyColumns)
-    const rows = panelRows(await shownProject($), await shownRun($), await shownView($), LOG_ROWS)
+    const rows = panelRows(await shownProject($), await shownRun($), await shownHistory($), await shownView($), LOG_ROWS)
     const first = rows.find(row => row.action !== undefined)?.key
     const line = (row: Row) =>
       fit(row.spans, width).map((part, i) => (

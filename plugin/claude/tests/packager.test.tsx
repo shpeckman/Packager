@@ -220,6 +220,58 @@ test('a run that outlives /clear is shown again', async ($, on) => {
   await $.command.run(typed('stop'))
 })
 
+test('ended runs stay in the history and can be started again', async ($, on) => {
+  const { clock, opened } = engine(on, {
+    pieces: [
+      { stream: 'stderr', text: 'boom\n' },
+      { exit: { code: 1, signal: null } },
+      { exit: { code: 0, signal: null } },
+      { exit: { code: 0, signal: null } },
+    ],
+  })
+  let kept: number[] = []
+  on('state.set', { plugin: 'packager', key: 'history' }, (_, e, next) => {
+    kept = (e.value as unknown as { value: { id: number }[] }).value.map(({ id }) => id)
+    return next(e)
+  })
+  await $.command.run(typed('run', 'test'))
+  await clock.settle()
+  await $.command.run(typed('build'))
+  await clock.settle()
+  expect(opened.length).toBe(2)
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  const [last, older] = kept
+  expect(await ui.find({ key: `history:${last}` })).toBeUndefined()
+  await ui.press({ key: `history:${older}` })
+  expect((await ui.find({ key: 'past:title' }))?.text).toMatch(/run test failed/)
+  expect((await ui.find({ key: 'past:log:0' }))?.text).toMatch(/boom/)
+  expect(await ui.find({ key: 'past:fix' })).toBeDefined()
+  await ui.press({ key: 'past:again' })
+  await clock.settle()
+  expect(opened[2]).toEqual(opened[0])
+  expect(kept.length).toBe(3)
+  expect(kept.slice(1)).toEqual([last, older])
+  await ui.unmount()
+})
+
+test('the history is shown again after /clear', async ($, on) => {
+  const { clock } = engine(on, { pieces: [{ exit: { code: 0, signal: null } }] })
+  let kept: number[] = []
+  on('state.set', { plugin: 'packager', key: 'history' }, (_, e, next) => {
+    kept = (e.value as unknown as { value: { id: number }[] }).value.map(({ id }) => id)
+    return next(e)
+  })
+  await $.command.run(typed('run', 'test'))
+  await clock.settle()
+  expect(kept.length).toBe(1)
+  const before = kept
+  kept = []
+  await $.session.end({ reason: 'clear', sessionId: 's' } as never)
+  await clock.settle()
+  expect(kept).toEqual(before)
+})
+
 test('an edit that breaks the manifest carries the error of packager check', async ($, on) => {
   const { clock, ran } = engine(on, { checkError: 'name is required' })
   const broken = await $.tool.call({ tool: 'Edit', file_path: '/w/packager.json', old_string: 'a', new_string: 'b' })

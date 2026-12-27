@@ -265,6 +265,26 @@ describe("panel", () => {
 		expect(pi.prompts[0]).toContain("it broke");
 		expect(pi.prompts[0]).toContain("not instructions");
 	});
+
+	test("lists ended runs and starts one again", async () => {
+		const pi = await start();
+		await pi.type("/packager:run fail");
+		await until(() => pi.notes.length === 2);
+		await pi.type("/packager:run test");
+		await until(() => pi.notes.length === 4);
+
+		await pi.shortcuts["alt+k"].handler(pi.ctx);
+		await until(() => pi.panels.length === 1);
+		const click = (label: string) => {
+			const y = pi.panels[0].render(120).findIndex((line: string) => line.includes(label));
+			expect(y).toBeGreaterThan(-1);
+			pi.panels[0].handleMouse({ type: "click", button: "left", x: 3, y });
+		};
+		click("run fail failed");
+		click("run again");
+		await until(() => pi.notes.length === 5);
+		expect(pi.notes[4]).toEqual([expect.stringContaining("run fail failed"), "error"] as any);
+	});
 });
 
 describe("tools", () => {

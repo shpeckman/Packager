@@ -11,10 +11,18 @@ const MAX_LINES = 500
 const MAX_LINE_LENGTH = 2_000
 // Lines of a failed run that a prompt or tool result carries.
 const REPORT_LINES = 120
+// What the history keeps: every run has a row on the panel's first page.
+const KEPT_RUNS = 10
+const KEPT_LINES = 100
 
 // CSI and OSC sequences, then the other two-character escapes.
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g
+
+/** The id for a run that starts at *now*: later than *last*, also within one millisecond. */
+export function nextRunId(last: Run | null, now: number): number {
+  return Math.max(now, (last?.id ?? 0) + 1)
+}
 
 export function startRun(id: number, title: string, args: readonly string[], cwd: string, now: number): Run {
   return {
@@ -72,6 +80,13 @@ export function finishRun(run: Run, exit: Exit, now: number): Run {
 /** Ends a run whose process could not be started or read. */
 export function breakRun(run: Run, problem: string, now: number): Run {
   return finishRun(withLines(run, [problem]), { code: null, signal: null }, now)
+}
+
+/** Adds an ended run to *history*, newest first and once per id. The oldest runs and output lines are left out. */
+export function remember(history: readonly Run[], run: Run): Run[] {
+  if (run.endedAt === null || history.some(({ id }) => id === run.id)) return [...history]
+  const cut = Math.max(0, run.lines.length - KEPT_LINES)
+  return [{ ...run, lines: run.lines.slice(cut), dropped: run.dropped + cut }, ...history].slice(0, KEPT_RUNS)
 }
 
 export function lastLine(run: Run): string {

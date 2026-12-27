@@ -54,8 +54,8 @@ function runWith(lines: number): Run {
 	return appendOutput(startRun(1, "run test", ["run", "test"], "/work/app", 0), "stdout", text);
 }
 
-function open(project: Project, run: Run | null = null, rows = 60, page: PanelPage = { kind: "home" }) {
-	const content = { project, run, view: { cwd: "/work/app", clean: false, page } };
+function open(project: Project, run: Run | null = null, rows = 60, page: PanelPage = { kind: "home" }, history: Run[] = []) {
+	const content = { project, run, history, view: { cwd: "/work/app", clean: false, page } };
 	const acted: PanelEvent[] = [];
 	const calls: string[] = [];
 	const panel = new PackagerPanel(
@@ -181,7 +181,7 @@ describe("panel", () => {
 
 		expect(lines.join("\n")).toContain("failed 2s");
 		panel.handleMouse({ type: "click", button: "left", x: 5, y } as any);
-		expect(acted).toEqual([{ kind: "fix" }]);
+		expect(acted).toEqual([{ kind: "fix", id: 1 }]);
 	});
 
 	test("a long log shows its end and says how much is hidden", () => {
@@ -228,5 +228,47 @@ describe("panel", () => {
 		panel.handleInput("down");
 
 		expect(calls.filter((call) => call !== "render")).toEqual(["refresh", "chat", "close", "close", "close"]);
+	});
+});
+
+describe("history", () => {
+	const past = (id: number, lines: string[] = []): Run =>
+		finishRun({ ...startRun(id, `run old${id}`, ["run", `old${id}`], "/work/old", 0), lines }, { code: 1, signal: null }, 2_000);
+
+	test("lists ended runs without the last one", () => {
+		const last = past(2);
+		const { panel } = open(PROJECT, last, 60, { kind: "home" }, [last, past(1)]);
+		const text = panel.render(WIDTH).join("\n");
+		expect(text).toContain("History");
+		expect(text).toContain("run old1");
+		expect(text.split("run old2 failed").length).toBe(2);
+	});
+
+	test("a past run starts again with its own arguments and folder", () => {
+		const { panel, acted } = open(PROJECT, null, 60, { kind: "run", id: 1 }, [past(1)]);
+		const y = panel.render(WIDTH).findIndex((line) => line.includes("run again"));
+		panel.handleMouse({ type: "click", button: "left", x: 5, y } as any);
+		expect(acted).toEqual([{ kind: "again", args: ["run", "old1"], cwd: "/work/old" }]);
+	});
+
+	test("a run that left the history shows the first page", () => {
+		const { panel } = open(PROJECT, null, 60, { kind: "run", id: 9 }, [past(1)]);
+		expect(panel.render(WIDTH).join("\n")).toContain("History");
+	});
+
+	test("the output of a past run scrolls to its end and back", () => {
+		const lines = Array.from({ length: 60 }, (_, index) => `line ${index}.`);
+		const { panel } = open(PROJECT, null, 20, { kind: "run", id: 1 }, [past(1, lines)]);
+		expect(panel.render(WIDTH).join("\n")).not.toContain("line 59.");
+		for (let i = 0; i < 80; i++) {
+			panel.handleInput("down");
+			panel.render(WIDTH);
+		}
+		expect(panel.render(WIDTH).join("\n")).toContain("line 59.");
+		for (let i = 0; i < 80; i++) {
+			panel.handleInput("up");
+			panel.render(WIDTH);
+		}
+		expect(panel.render(WIDTH).join("\n")).toContain("run old1");
 	});
 });

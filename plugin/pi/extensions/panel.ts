@@ -25,7 +25,7 @@ const HEIGHT = 0.8;
 const MIN_LOG_ROWS = 5;
 const PAGE = 5;
 
-export type Content = { project: Project; run: Run | null; view: PanelView };
+export type Content = { project: Project; run: Run | null; history: readonly Run[]; view: PanelView };
 export type Actions = {
 	act(event: PanelEvent): void;
 	refresh(): void;
@@ -81,8 +81,8 @@ export class PackagerPanel implements Component {
 		// On the last action, everything below it is wanted in view as well.
 		const isLast = rows.findLast(canPress) === current;
 		const last = isLast ? lines.length - 1 : first;
-		// Output is scrolled by line; elsewhere the lines follow the cursor.
-		if (page.kind !== "output") {
+		// Output and past runs are scrolled by line; elsewhere the lines follow the cursor.
+		if (page.kind !== "output" && page.kind !== "run") {
 			if (last >= this.top + room) this.top = last - room + 1;
 			if (first >= 0 && first < this.top) this.top = first;
 		}
@@ -180,10 +180,10 @@ export class PackagerPanel implements Component {
 	}
 
 	private rows(): Row[] {
-		const { project, run, view } = this.content();
+		const { project, run, history, view } = this.content();
 		// The log gets the lines that the rest leaves over; one more tells how many are hidden.
-		const others = panelRows(project, run, view, 1).filter((row) => !row.key.startsWith("log:")).length;
-		return panelRows(project, run, view, Math.max(MIN_LOG_ROWS, this.room() - others - 1));
+		const others = panelRows(project, run, history, view, 1).filter((row) => !row.key.startsWith("log:")).length;
+		return panelRows(project, run, history, view, Math.max(MIN_LOG_ROWS, this.room() - others - 1));
 	}
 
 	// The row under the cursor. While its row is gone or idle, such as a workflow during a
@@ -194,15 +194,18 @@ export class PackagerPanel implements Component {
 	}
 
 	private move(steps: number): void {
-		if (this.content().view.page.kind === "output") {
+		const { kind } = this.content().view.page;
+		const rows = this.rows();
+		const able = rows.filter(canPress);
+		const current = this.selected(rows);
+		// The log of a past run starts below its actions.
+		const isInLog = kind === "run" && (steps > 0 ? current === able.at(-1) : this.top > 0);
+		if (kind === "output" || isInLog) {
 			// The next render keeps it within the output.
 			this.top += steps;
 			this.tui.requestRender();
 			return;
 		}
-		const rows = this.rows();
-		const able = rows.filter(canPress);
-		const current = this.selected(rows);
 		if (current === undefined) return;
 		const index = Math.max(0, Math.min(able.indexOf(current) + steps, able.length - 1));
 		this.cursor = able[index]?.key ?? "";

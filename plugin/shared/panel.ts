@@ -3,10 +3,10 @@
 
 import type { PanelView, Project, Run, Runner, Timer } from '../claude/types'
 import { requiredInputs } from './packager'
-import { outputRows, pageOf, workflowRows } from './pages'
-import { section, span } from './rows'
+import { outputRows, pageOf, pastRunRows, workflowRows } from './pages'
+import { endedRows, runSpans, section, span } from './rows'
 import type { Action, Row } from './rows'
-import { duration, isActive } from './run'
+import { isActive } from './run'
 
 export type { PanelView } from '../claude/types'
 export { reduce } from './pages'
@@ -14,7 +14,6 @@ export type { PanelEffect, PanelEvent } from './pages'
 export { fit } from './rows'
 export type { Action, Field, Row, Span, Tone } from './rows'
 
-const RUN_TONES = { running: 'accent', stopping: 'warning', passed: 'success', failed: 'error', stopped: 'warning' } as const
 const TIMER_TONES = { unknown: 'dim', running: 'accent', passed: 'success', failed: 'error' } as const
 
 function header(project: Project): Row[] {
@@ -40,15 +39,12 @@ function header(project: Project): Row[] {
 }
 
 function runRows(run: Run, logRows: number): Row[] {
-  const time = duration(run)
   const rows: Row[] = [
     { key: 'gap:run', spans: [span('')] },
-    { key: 'run', spans: [span(run.title, 'title'), span(` ${run.status}`, RUN_TONES[run.status]), span(time && ` ${time}`, 'dim')] },
+    { key: 'run', spans: runSpans(run) },
   ]
   if (run.status === 'running') rows.push({ key: 'stop', spans: [span('stop', 'warning')], action: { kind: 'stop' } })
-  if (run.status === 'failed') {
-    rows.push({ key: 'fix', spans: [span('fix', 'accent'), span('  ask the agent to repair it', 'dim')], action: { kind: 'fix' } })
-  }
+  if (!isActive(run)) rows.push(...endedRows(run, false))
   const lines = run.lines.slice(-logRows)
   const hidden = run.dropped + run.lines.length - lines.length
   if (hidden > 0) rows.push({ key: 'log:hidden', spans: [span(`… ${hidden} earlier lines`, 'dim')] })
@@ -87,7 +83,7 @@ function runnerRows(runner: Runner): Row[] {
   })
 }
 
-function homeRows(project: Project, run: Run | null, logRows: number): Row[] {
+function homeRows(project: Project, run: Run | null, history: readonly Run[], logRows: number): Row[] {
   const rows = header(project)
   const isBusy = isActive(run)
   if (project.state === 'ready') {
@@ -119,25 +115,29 @@ function homeRows(project: Project, run: Run | null, logRows: number): Row[] {
       rows.push(...section('Not listed', [{ key: 'unlisted', spans: [span(`timers or runners: ${project.problem}`, 'warning')] }]))
     }
   }
+  // The last run has its own place below.
+  const past = history.filter(({ id }) => id !== run?.id)
+  rows.push(...section('History', past.map(each => ({ key: `history:${each.id}`, spans: runSpans(each, 'text'), action: { kind: 'show-run', id: each.id } }))))
   if (run !== null) rows.push(...runRows(run, logRows))
   return rows
 }
 
-function pageRows(project: Project, run: Run | null, view: PanelView, logRows: number): Row[] {
+function pageRows(project: Project, run: Run | null, history: readonly Run[], view: PanelView, logRows: number): Row[] {
   const page = pageOf(view.page, project)
   if (page.kind === 'output') return outputRows(page)
   if (page.kind === 'workflow' && project.state === 'ready') return workflowRows(project, page.draft, view.clean, isActive(run))
-  return homeRows(project, run, logRows)
+  const past = page.kind === 'run' ? history.find(({ id }) => id === page.id) : undefined
+  return past === undefined ? homeRows(project, run, history, logRows) : pastRunRows(past, isActive(run))
 }
 
 /**
  * The rows of the panel's current page, top to bottom. While a run is active, nothing else can
- * be started, so the rows that start one carry no action. *logRows* limits the output lines of
- * the last run.
+ * be started, so the rows that start one carry no action. *history* holds the ended runs, newest
+ * first. *logRows* limits the output lines of the last run.
  */
-export function panelRows(project: Project, run: Run | null, view: PanelView, logRows: number): Row[] {
+export function panelRows(project: Project, run: Run | null, history: readonly Run[], view: PanelView, logRows: number): Row[] {
   // Empty spans only ever carry nothing; a row keeps at least one.
-  return pageRows(project, run, view, logRows).map(row => ({
+  return pageRows(project, run, history, view, logRows).map(row => ({
     ...row,
     spans: row.spans.filter((part, i) => part.text !== '' || (i === 0 && row.spans.length === 1)),
   }))

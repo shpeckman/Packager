@@ -1,9 +1,9 @@
 // The pages behind the panel's first one, and what each action does to the panel. Nothing here
 // touches a host: `reduce` returns the next view and the effect that the host carries out.
 
-import type { PanelPage, PanelView, Project, RunDraft, Workflow } from '../claude/types'
+import type { PanelPage, PanelView, Project, Run, RunDraft, Workflow } from '../claude/types'
 import { planOf, requiredInputs, secretsOf } from './packager'
-import { section, span } from './rows'
+import { endedRows, runSpans, section, span } from './rows'
 import type { Action, FieldRef, Row } from './rows'
 import { argsFor, TOOLS } from './tools'
 
@@ -13,7 +13,12 @@ type Ready = Extract<Project, { state: 'ready' }>
 type OutputPage = Extract<PanelPage, { kind: 'output' }>
 
 /** What the host does after an action. `print` runs a short command and answers with a `printed` event. */
-export type PanelEffect = { kind: 'run'; args: string[] } | { kind: 'print'; args: string[] } | { kind: 'stop' } | { kind: 'fix' }
+export type PanelEffect =
+  // Without *cwd* the run starts in the folder of the view.
+  | { kind: 'run'; args: string[]; cwd?: string }
+  | { kind: 'print'; args: string[] }
+  | { kind: 'stop' }
+  | { kind: 'fix'; id: number }
 
 /** An action of the user, or the result of a `print` effect. */
 export type PanelEvent = Action | { kind: 'printed'; args: string[]; ok: boolean; text: string }
@@ -150,6 +155,20 @@ export function outputRows(page: OutputPage): Row[] {
   ]
 }
 
+/** The page of a run from the history. */
+export function pastRunRows(run: Run, isBusy: boolean): Row[] {
+  return [
+    { key: 'past:title', spans: runSpans(run) },
+    { key: 'past:folder', spans: [span(`in ${run.cwd}`, 'dim')] },
+    { key: 'past:gap', spans: [span('')] },
+    ...endedRows(run, isBusy).map(row => ({ ...row, key: `past:${row.key}` })),
+    { key: 'past:back', spans: [span('back', 'accent')], action: { kind: 'back' } },
+    { key: 'past:end', spans: [span('')] },
+    ...(run.dropped > 0 ? [{ key: 'past:hidden', spans: [span(`… ${run.dropped} earlier lines`, 'dim')] }] : []),
+    ...run.lines.map((line, i) => ({ key: `past:log:${i}`, spans: [span(line || ' ', 'dim')] })),
+  ]
+}
+
 function edited(draft: RunDraft, ref: FieldRef, value: string): RunDraft {
   if ('option' in ref) return { ...draft, [ref.option]: value.trim() }
   // Leaving an untouched field empty gives no value; emptying one that had a value does.
@@ -217,8 +236,13 @@ export function reduce(view: PanelView, event: PanelEvent, project: Project): { 
     case 'build':
     case 'ci':
       return { view, effect: { kind: 'run', args: [event.kind, view.cwd] } }
+    case 'show-run':
+      return { view: show({ kind: 'run', id: event.id }) }
+    case 'again':
+      return { view: show(HOME), effect: { kind: 'run', args: event.args, cwd: event.cwd } }
     case 'stop':
+      return { view, effect: { kind: 'stop' } }
     case 'fix':
-      return { view, effect: { kind: event.kind } }
+      return { view, effect: { kind: 'fix', id: event.id } }
   }
 }
