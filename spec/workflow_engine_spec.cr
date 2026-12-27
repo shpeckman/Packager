@@ -1547,7 +1547,7 @@ describe "workflow engine" do
       end
     end
 
-    it "selects each pushed commit once and skips deletions" do
+    it "lists the pushed refs and skips deletions" do
       with_project do |root|
         project, commit = status_project(root, %(test: {steps: [{run: ["true"]}]}))
         git(project, "tag", "-a", "v1", "-m", "v1")
@@ -1559,9 +1559,12 @@ describe "workflow engine" do
           refs/tags/v1 #{tag} refs/tags/v1 #{zero}
           (delete) #{zero} refs/heads/old #{commit}
           INPUT
-        Packager::PushHook.commits(project, input).should eq([commit])
+        Packager::PushHook.updates(project, input).should eq([
+          Packager::PushHook::Update.new("refs/heads/main", commit, commit),
+          Packager::PushHook::Update.new("refs/tags/v1", tag, commit),
+        ])
         expect_raises(Packager::Error, "unexpected pre-push input") do
-          Packager::PushHook.commits(project, IO::Memory.new("nonsense\n"))
+          Packager::PushHook.updates(project, IO::Memory.new("nonsense\n"))
         end
       end
     end
@@ -1571,7 +1574,7 @@ describe "workflow engine" do
         project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
         input = IO::Memory.new("refs/heads/main #{"1" * 40} refs/heads/main #{"0" * 40}\n")
         expect_raises(Packager::Error, "Not a valid object name") do
-          Packager::PushHook.commits(project, input)
+          Packager::PushHook.updates(project, input)
         end
       end
     end

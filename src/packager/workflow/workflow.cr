@@ -1,6 +1,8 @@
 require "json"
 require "json-schema"
+require "./input"
 require "./matrix"
+require "./placeholders"
 
 module Packager
   # Describes a named sequence of commands that can depend on other workflows.
@@ -18,6 +20,9 @@ module Packager
     property needs : Array(String) = [] of String
     @[JSON::Field(description: "Values to run the steps with, one job per combination; {matrix.KEY} inserts a value")]
     property matrix : Hash(String, Array(String)) = {} of String => Array(String)
+    @[JSON::Field(ignore_serialize: inputs.empty?, description: "Values given with packager run --input NAME=VALUE; {input.NAME} inserts one")]
+    property inputs : Hash(String, Input) = {} of String => Input
+
     @[JSON::Field(description: "Environment variables for every step")]
     property env : Hash(String, String) = {} of String => String
     @[JSON::Field(description: "Names of environment variables that must be set and are masked in output")]
@@ -63,28 +68,32 @@ module Packager
       raise Error.new("#{label} must contain at least one step") if @steps.empty?
       validate_secrets!(label)
       Matrix.validate!(@matrix, label)
+      Input.validate!(@inputs, label)
       # Rules apply to the final values, which a matrix value can change.
+      samples = Input.samples(@inputs)
       Matrix.legs(@matrix).each do |leg|
         leg_label = "#{label}#{Matrix.suffix(leg)}"
-        resolve(leg, leg_label).validate_steps!(leg_label)
+        resolve(Placeholders.new(leg, samples), leg_label).validate_steps!(leg_label)
       end
     end
 
-    # Returns a copy without a matrix whose placeholders are replaced by the values of *leg*.
+    # Returns a copy without a matrix whose placeholders are replaced by *values*.
     #
     # Raises `Error` starting with *label* when a placeholder names an unknown key.
     #
     # :nodoc:
-    def resolve(leg : Matrix::Leg, label : String) : Workflow
+    def resolve(values : Placeholders, label : String) : Workflow
       workflow = dup
       workflow.matrix = {} of String => Array(String)
-      workflow.env = @env.transform_values { |value| Matrix.expand(value, leg, label) }
-      workflow.cache = @cache.try(&.resolve(leg, "#{label} cache"))
-      workflow.steps = @steps.map_with_index { |step, index| step.resolve(leg, "#{label} step #{index + 1}") }
+      workflow.inputs = {} of String => Input
+      workflow.env = @env.transform_values { |value| values.expand(value, label) }
+      workflow.cache = @cache.try(&.resolve(values, "#{label} cache"))
+      workflow.steps = @steps.map_with_index { |step, index| step.resolve(values, "#{label} step #{index + 1}") }
       workflow
     end
 
-    protected def validate_steps!(label : String) : Nil
+    # :nodoc:
+    def validate_steps!(label : String) : Nil
       validate_environment!(@env, label)
       @cache.try { |cache| validate_cache!(cache, "#{label} cache") }
       @steps.each_with_index do |step, index|
@@ -166,13 +175,13 @@ module Packager
       def initialize(@directories : Array(String), @key : Array(String))
       end
 
-      # Returns a copy whose placeholders are replaced by the values of *leg*.
+      # Returns a copy whose placeholders are replaced by *values*.
       #
       # :nodoc:
-      def resolve(leg : Matrix::Leg, label : String) : Cache
+      def resolve(values : Placeholders, label : String) : Cache
         Cache.new(
-          @directories.map { |path| Matrix.expand(path, leg, label) },
-          @key.map { |path| Matrix.expand(path, leg, label) }
+          @directories.map { |path| values.expand(path, label) },
+          @key.map { |path| values.expand(path, label) }
         )
       end
     end
@@ -205,15 +214,15 @@ module Packager
         run.first? == "packager"
       end
 
-      # Returns a copy whose placeholders are replaced by the values of *leg*.
+      # Returns a copy whose placeholders are replaced by *values*.
       #
       # :nodoc:
-      def resolve(leg : Matrix::Leg, label : String) : Step
+      def resolve(values : Placeholders, label : String) : Step
         step = dup
-        step.run = @run.map { |argument| Matrix.expand(argument, leg, label) }
-        step.name = Matrix.expand(@name, leg, label)
-        step.env = @env.transform_values { |value| Matrix.expand(value, leg, label) }
-        step.directory = @directory.try { |path| Matrix.expand(path, leg, label) }
+        step.run = @run.map { |argument| values.expand(argument, label) }
+        step.name = values.expand(@name, label)
+        step.env = @env.transform_values { |value| values.expand(value, label) }
+        step.directory = @directory.try { |path| values.expand(path, label) }
         step
       end
     end

@@ -40,6 +40,7 @@ module Packager
       end
 
       constrain_workflows(properties["workflows"])
+      constrain_pushes(properties["pushes"])
 
       installer = properties["installer"].as_h
       installer["additionalProperties"] = JSON::Any.new(false)
@@ -53,6 +54,18 @@ module Packager
     end
 
     private VARIABLE_NAME = "^(?!#{Workflow::RESERVED_PREFIX})[^=]+$"
+
+    private def self.constrain_pushes(schema : JSON::Any) : Nil
+      rule = schema["items"].as_h
+      rule["additionalProperties"] = JSON::Any.new(false)
+      rule["required"] = string_array(["refs", "workflows"])
+      {"refs", "workflows"}.each do |name|
+        list = rule["properties"][name].as_h
+        list["minItems"] = JSON::Any.new(1_i64)
+        list["uniqueItems"] = JSON::Any.new(true)
+      end
+      rule["properties"]["refs"]["items"].as_h["pattern"] = JSON::Any.new("^refs/")
+    end
 
     private def self.constrain_workflows(schema : JSON::Any) : Nil
       workflows = schema.as_h
@@ -68,6 +81,11 @@ module Packager
       matrix["propertyNames"] = JSON.parse({pattern: "^[A-Za-z_][A-Za-z0-9_-]*$"}.to_json)
       matrix["additionalProperties"].as_h["minItems"] = JSON::Any.new(1_i64)
       matrix["additionalProperties"].as_h["uniqueItems"] = JSON::Any.new(true)
+      inputs = workflow["properties"]["inputs"].as_h
+      inputs["propertyNames"] = JSON.parse({pattern: "^[A-Za-z_][A-Za-z0-9_-]*$"}.to_json)
+      input = inputs["additionalProperties"].as_h
+      input["additionalProperties"] = JSON::Any.new(false)
+      input.delete("required")
       constrain_cache(workflow["properties"]["cache"])
       steps = workflow["properties"]["steps"].as_h
       steps["minItems"] = JSON::Any.new(1_i64)

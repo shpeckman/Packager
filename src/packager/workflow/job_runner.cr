@@ -44,7 +44,7 @@ module Packager
     def run : String?
       if (store = @context.cache) && (cache = @job.workflow.cache)
         begin
-          entry = store.entry(@job.name, @job.leg, cache)
+          entry = store.entry(@job.name, @job.leg, cache, @job.inputs)
         rescue ex : Error
           return mask("workflow #{@job.label} cache: #{ex.message}")
         end

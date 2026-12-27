@@ -88,18 +88,9 @@ module Packager
 
     private def git(arguments : Array(String), limit : Time::Span) : String
       output = IO::Memory.new
-      result = Command.run("git", arguments, chdir: @top, env: environment, stdout: output, limit: limit, cancellation: @cancellation)
+      result = Command.run("git", arguments, chdir: @top, env: Git.unattended_environment, stdout: output, limit: limit, cancellation: @cancellation)
       raise Error.new("git: #{result.output.strip.presence || "failed"}") unless result.status.success?
       output.to_s
-    end
-
-    # Nobody can answer a password prompt.
-    private def environment : Hash(String, String?)
-      Git.environment.merge!({
-        "GIT_TERMINAL_PROMPT" => "0",
-        "GIT_ASKPASS"         => "",
-        "SSH_ASKPASS_REQUIRE" => "never",
-      } of String => String?)
     end
   end
 end

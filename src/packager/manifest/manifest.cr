@@ -35,10 +35,18 @@ module Packager
     @[JSON::Field(ignore_serialize: workflows.empty?, description: "Named command sequences started with packager run")]
     property workflows : Hash(String, Workflow) = {} of String => Workflow
 
+    @[JSON::Field(ignore_serialize: pushes.empty?, description: "Workflows that the hook of packager hook install starts for the pushed refs")]
+    property pushes : Array(PushRule) = [] of PushRule
+
     def initialize(@name : String, @version : String)
     end
 
     # Raises `Error` when the manifest cannot produce a safe package.
+    # Returns the file name of the package in *format* for *platform*.
+    def package_name(format : String, platform : String? = nil) : String
+      {@name, @version, platform}.to_a.compact.join('-') + ".#{format}"
+    end
+
     def validate! : Nil
       unless @name.matches?(/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/)
         raise Error.new("name must start with an alphanumeric character and contain only alphanumerics, '.', '_' or '-'")
@@ -93,6 +101,7 @@ module Packager
       end
       @workflows.each { |name, workflow| workflow.validate!(name) }
       @workflows.each_key { |name| Workflow.order(@workflows, name) }
+      @pushes.each_with_index(1) { |rule, number| rule.validate!("push rule #{number}", @workflows.keys) }
     end
 
     private def validate_source_pattern!(pattern : String) : Nil

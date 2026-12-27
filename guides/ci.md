@@ -49,6 +49,25 @@ Pass the tag only in jobs triggered by a tag. On branch pushes `GITHUB_REF_NAME`
 
 On GitHub Actions, GitHub provides triggers, runners, and the values of secrets. Pass those that a workflow declares in the step's `env`. To run a workflow without GitHub Actions, use the [push hook](automation.md#push-hook), a [timer](automation.md#timers) or a [runner](automation.md#runner).
 
+### Install Packager in a job
+
+`PACKAGER_TAG` pins the version, `PACKAGER_PLUGINS=no` leaves out the editor and agent plugins:
+
+```yaml
+- run: |
+    curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh |
+      PACKAGER_TAG=vVERSION PACKAGER_PLUGINS=no sh
+    echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+```
+
+### Platforms on separate runners
+
+Build each platform on its own runner with `packager ci --platform PLATFORM` and upload `dist/` as an artifact. In a later job, download all of them into one `dist/` directory and write `install.sh` and `SHA256SUMS`:
+
+```yaml
+- run: packager merge dist/*.run
+```
+
 ## GitLab CI
 
 Inside a GitLab CI job, `packager ci` and `packager run` put their steps in collapsible log sections. Packager sets no job outputs there; collect the packages by path. With Packager installed on the runner and `dist` as the output directory:

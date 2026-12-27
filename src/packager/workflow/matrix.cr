@@ -11,8 +11,7 @@ module Packager
     # Largest number of variants of one workflow.
     LIMIT = 256
 
-    KEY         = /\A[A-Za-z_][A-Za-z0-9_-]*\z/
-    PLACEHOLDER = /\{matrix\.([^{}]*)\}/
+    KEY = /\A[A-Za-z_][A-Za-z0-9_-]*\z/
 
     # Returns every combination, the first key varying slowest. An empty matrix has one empty leg.
     def self.legs(matrix : Hash(String, Array(String))) : Array(Leg)
@@ -25,13 +24,6 @@ module Packager
     def self.suffix(leg : Leg) : String
       return "" if leg.empty?
       " (#{leg.join(", ") { |key, value| "#{key}=#{value}" }})"
-    end
-
-    # Replaces the placeholders in *text*. Values are not expanded again.
-    def self.expand(text : String, leg : Leg, label : String) : String
-      text.gsub(PLACEHOLDER) do |_, match|
-        leg.fetch(match[1]) { raise Error.new("#{label} uses unknown matrix key #{match[1].inspect}") }
-      end
     end
 
     # Raises `Error` when *matrix* cannot be expanded.

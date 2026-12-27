@@ -11,6 +11,11 @@ module Packager
       names.to_h { |name| {name, nil.as(String?)} }
     end
 
+    # Returns `environment` for calls where nobody can answer a password prompt.
+    def self.unattended_environment : Hash(String, String?)
+      environment.merge!({"GIT_TERMINAL_PROMPT" => "0", "GIT_ASKPASS" => "", "SSH_ASKPASS_REQUIRE" => "never"} of String => String?)
+    end
+
     # Returns the standard output of git run in *root*.
     #
     # Raises `Error` with the message of git when it fails.

@@ -27,16 +27,20 @@ module Packager
       platform=#{platform}
       mode=install
       force=false
+      receipt=share/packager/#{manifest.name}.receipt
+      receipt_header="packager receipt 1"
 
       usage() {
         cat <<EOF
       Usage: $program [--prefix DIRECTORY] [--force]
+             $program --uninstall [--prefix DIRECTORY]
              $program --list
              $program --verify
 
       Install #{manifest.name} #{manifest.version}.
         --prefix DIRECTORY  Override the configured absolute installation prefix
-        --force             Replace existing files
+        --force             Replace changed files and files of other origin
+        --uninstall         Remove the unchanged files of the recorded installation
         --list              List packaged files without installing
         --verify            Verify the embedded archive without installing
         --help              Show this help
@@ -55,6 +59,10 @@ module Packager
             ;;
           --force)
             force=true
+            shift
+            ;;
+          --uninstall)
+            mode=uninstall
             shift
             ;;
           --list)
@@ -76,6 +84,11 @@ module Packager
             ;;
         esac
       done
+
+      if [ "$mode" = uninstall ] && [ "$force" = true ]; then
+        echo "$program: --force cannot be used with --uninstall, which keeps changed files" >&2
+        exit 2
+      fi
 
       # A trailing slash would hide that the prefix is a symbolic link.
       while [ "$prefix" != / ] && [ "${prefix%/}" != "$prefix" ]; do
@@ -135,9 +148,146 @@ module Packager
           printf '%s\n' "$program: a directory is in the place of a packaged file: $existing" >&2
           exit 1
         fi
-        if [ -e "$existing" ] && [ ! -d "$existing" ]; then
+        if [ -e "$existing" ] && [ ! -d "$existing" ] && ! owned "$2" && ! packaged "$2"; then
           printf '  %s\n' "$existing" >> "$work/conflicts"
         fi
+      }
+
+      # Succeeds when no symbolic link or unsafe component is in the path.
+      safe() {
+        (check_destination "$1") 2>/dev/null
+      }
+
+      checksum() {
+        line=$({ sha256sum < "$1"; } 2>/dev/null) || return 1
+        printf '%s' "${line%% *}"
+      }
+
+      # Copies the receipt of the previous installation to the workspace. It has a line
+      # "f SHA256 PATH" for each file and "d PATH/" for each directory that was created.
+      load_receipt() {
+        : > "$work/receipt"
+        safe "$receipt" && [ -f "$prefix/$receipt" ] && [ -r "$prefix/$receipt" ] || return 0
+        IFS= read -r header < "$prefix/$receipt" || return 0
+        [ "$header" = "$receipt_header" ] || return 0
+        cat "$prefix/$receipt" > "$work/receipt"
+      }
+
+      # Succeeds for a file of the previous installation that has not changed since.
+      owned() {
+        [ -s "$work/receipt" ] && [ -f "$prefix/$1" ] || return 1
+        sum=$(checksum "$prefix/$1") || return 1
+        grep -Fxq -e "f $sum $1" "$work/receipt"
+      }
+
+      # Succeeds for a file that already has the packaged content, as after an
+      # interrupted installation. The payload is unpacked for the first such check.
+      packaged() {
+        [ -f "$prefix/$1" ] || return 1
+        if [ ! -d "$work/unpacked" ]; then
+          mkdir "$work/unpacked" || return 1
+          payload | tar -xzf - -C "$work/unpacked" 2>/dev/null || :
+        fi
+        sum=$(checksum "$prefix/$1") || return 1
+        expected=$(checksum "$work/unpacked/$1") || return 1
+        [ "$sum" = "$expected" ]
+      }
+
+      # Succeeds when another package has recorded the file that owned() checked last.
+      shared() {
+        for other in "$prefix"/share/packager/*.receipt; do
+          [ "$other" != "$prefix/$receipt" ] && [ -f "$other" ] || continue
+          if grep -Fxq -e "f $sum $1" "$other"; then
+            return 0
+          fi
+        done
+        return 1
+      }
+
+      # Removes the recorded files that are not in the entries of this package. Changed
+      # files stay and are listed; files that cannot be removed stay recorded.
+      remove_files() {
+        while IFS= read -r entry; do
+          case "$entry" in
+            "f "*) ;;
+            *) continue ;;
+          esac
+          relative=${entry#f * }
+          if grep -Fxq -e "f $relative/" "$work/entries"; then
+            continue
+          fi
+          existing=$prefix/$relative
+          if [ ! -L "$existing" ] && { [ ! -e "$existing" ] || [ -d "$existing" ]; }; then
+            continue
+          fi
+          if ! safe "$relative" || ! owned "$relative"; then
+            printf '  %s\\n' "$existing" >> "$work/changed"
+          elif ! shared "$relative" && ! rm -f "$prefix/$relative"; then
+            printf '%s\\n' "$entry" >> "$work/files"
+          fi
+        done < "$work/receipt"
+        if [ -s "$work/changed" ]; then
+          {
+            echo "$program: these files were changed and stay:"
+            cat "$work/changed"
+          } >&2
+        fi
+      }
+
+      # Removes the recorded directories that are empty, the deepest first.
+      remove_directories() {
+        sort -r "$work/receipt" | while IFS= read -r entry; do
+          case "$entry" in
+            "d "*) ;;
+            *) continue ;;
+          esac
+          if grep -Fxq -e "$entry" "$work/entries"; then
+            continue
+          fi
+          relative=${entry#d }
+          relative=${relative%/}
+          if safe "$relative"; then
+            rmdir "$prefix/$relative" 2>/dev/null || :
+          fi
+        done
+      }
+
+      # Records the installed files, and the directories that an installation created.
+      write_receipt() {
+        safe "$receipt" && safe "$receipt.new" && [ ! -d "$prefix/$receipt" ] || return 1
+        command -v sha256sum >/dev/null 2>&1 || return 1
+        for directory in share share/packager; do
+          if [ ! -d "$prefix/$directory" ]; then
+            mkdir "$prefix/$directory" 2>/dev/null || return 1
+            printf 'd %s/\\n' "$directory" >> "$work/directories"
+          fi
+        done
+        while IFS= read -r entry; do
+          case "$entry" in
+            "d "*)
+              if [ -d "$prefix/${entry#d }" ]; then
+                printf '%s\\n' "$entry" >> "$work/directories"
+              fi
+              ;;
+          esac
+        done < "$work/receipt"
+        while IFS= read -r entry; do
+          case "$entry" in
+            "f "*) ;;
+            *) continue ;;
+          esac
+          relative=${entry#f }
+          relative=${relative%/}
+          sum=$(checksum "$prefix/$relative") || return 1
+          printf 'f %s %s\\n' "$sum" "$relative" >> "$work/files"
+        done < "$work/entries"
+        # Renamed into place, so that an interruption leaves a complete receipt.
+        {
+          echo "$receipt_header"
+          sort -u "$work/directories"
+          cat "$work/files"
+        } 2>/dev/null > "$prefix/$receipt.new" || return 1
+        chmod 644 "$prefix/$receipt.new" && mv -f "$prefix/$receipt.new" "$prefix/$receipt"
       }
 
       # Creates only the missing directories, because tar would change the mode, time
@@ -157,7 +307,32 @@ module Packager
         payload | tar -xzf - -C "$prefix"
       }
 
-      if ! command -v tar >/dev/null 2>&1; then
+      # Checks the prefix, creates the workspace and loads the previous receipt.
+      prepare() {
+        case "$prefix" in
+          /*) ;;
+          *)
+            echo "$program: installation prefix must be absolute: $prefix" >&2
+            exit 2
+            ;;
+        esac
+        if ! work=$(mktemp -d "${TMPDIR:-/tmp}/packager-installer.XXXXXXXX"); then
+          echo "$program: cannot create a private installer workspace" >&2
+          exit 1
+        fi
+        trap 'rm -rf "$work"' EXIT
+        trap 'exit 1' HUP INT TERM
+        if [ -L "$prefix" ]; then
+          echo "$program: installation prefix must not be a symbolic link: $prefix" >&2
+          exit 1
+        fi
+        load_receipt
+        for list in directories files entries conflicts changed; do
+          : > "$work/$list"
+        done
+      }
+
+      if [ "$mode" != uninstall ] && ! command -v tar >/dev/null 2>&1; then
         echo "$program: required tool not found: tar" >&2
         exit 1
       fi
@@ -183,19 +358,7 @@ module Packager
               exit 1
             fi
           fi
-          case "$prefix" in
-            /*) ;;
-            *)
-              echo "$program: installation prefix must be absolute: $prefix" >&2
-              exit 2
-              ;;
-          esac
-          if ! work=$(mktemp -d "${TMPDIR:-/tmp}/packager-installer.XXXXXXXX"); then
-            echo "$program: cannot create a private installer workspace" >&2
-            exit 1
-          fi
-          trap 'rm -rf "$work"' EXIT
-          trap 'exit 1' HUP INT TERM
+          prepare
           if ! payload | tar -tzf - >/dev/null; then
             if ! command -v gzip >/dev/null 2>&1; then
               echo "$program: required tool not found: gzip" >&2
@@ -204,17 +367,15 @@ module Packager
             echo "$program: embedded archive is invalid; installation aborted" >&2
             exit 1
           fi
-          if [ -L "$prefix" ]; then
-            echo "$program: installation prefix must not be a symbolic link: $prefix" >&2
-            exit 1
-          fi
           entries > "$work/entries"
-          : > "$work/conflicts"
           while IFS= read -r entry; do
             relative=${entry#? }
             relative=${relative%/}
             check_destination "$relative"
             check_conflict "${entry%% *}" "$relative"
+            if [ "${entry%% *}" = d ] && [ ! -d "$prefix/$relative" ]; then
+              printf '%s\\n' "$entry" >> "$work/directories"
+            fi
           done < "$work/entries"
           if [ "$force" = false ] && [ -s "$work/conflicts" ]; then
             {
@@ -233,10 +394,35 @@ module Packager
             exit 1
           fi
           if ! extract; then
-            echo "$program: the installation in $prefix is incomplete; use --force to repeat it" >&2
+            echo "$program: the installation in $prefix is incomplete; run the installer again, with --force if it lists existing files" >&2
             exit 1
           fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            remove_files
+            remove_directories
+          fi
+          if ! write_receipt; then
+            echo "$program: cannot record the installation in $prefix/$receipt; upgrades will need --force" >&2
+          fi
           echo "Installed #{manifest.name} #{manifest.version} to $prefix"
+          ;;
+        uninstall)
+          if ! command -v sha256sum >/dev/null 2>&1; then
+            echo "$program: required tool not found: sha256sum" >&2
+            exit 1
+          fi
+          prepare
+          if [ ! -s "$work/receipt" ]; then
+            echo "$program: no installation of #{manifest.name} is recorded in $prefix; nothing was removed" >&2
+            exit 1
+          fi
+          remove_files
+          if [ -s "$work/files" ] || ! rm -f "$prefix/$receipt"; then
+            echo "$program: #{manifest.name} is not completely removed from $prefix; rerun with suitable permissions" >&2
+            exit 1
+          fi
+          remove_directories
+          echo "Uninstalled #{manifest.name} from $prefix"
           ;;
       esac
       exit 0

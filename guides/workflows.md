@@ -119,6 +119,28 @@ workflows:
 - Values must be strings on one line, so quote numbers: YAML reads `3.10` as `3.1`. A matrix has at most 256 combinations.
 - A failed combination does not stop the others, but workflows that need this one are skipped.
 
+## Inputs
+
+`inputs` declares values that are given on the command line:
+
+```yaml
+workflows:
+  vendor:
+    inputs:
+      tag: { description: Release to import }
+      target: { default: ext }
+    steps:
+      - run: [scripts/vendor, "{input.tag}", "{input.target}"]
+```
+
+```sh
+packager run vendor --input tag=v1.2.0
+```
+
+- An input without `default` is required.
+- `{input.NAME}` is replaced in the same places as `{matrix.KEY}`.
+- Values must not contain line breaks. They are visible in the output, so use `secrets` for confidential values.
+
 ## Parallel jobs
 
 `packager run NAME --jobs N` runs up to `N` workflows and matrix combinations at the same time, as soon as those they need have succeeded. The default is 1, in the listed order. The output of each one is printed as a whole when it ends.

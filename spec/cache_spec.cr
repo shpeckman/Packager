@@ -476,3 +476,17 @@ describe "workflow cache" do
     end
   end
 end
+
+describe "cache entries of workflows with inputs" do
+  it "keeps one entry for each set of input values" do
+    workflows = CACHED_WORKFLOW.sub("  cache:", "  inputs: {mode: {default: a}}\n  cache:")
+    with_cached_project(workflows) do |project, root|
+      [[] of String, ["--input", "mode=b"], ["--input", "mode=a"], ["--input", "mode=b"]].each do |options|
+        status, _, stderr = run_cli(["run", "test", project, "--clean"] + options)
+        status.should eq(0), stderr
+      end
+      recorded(root).should eq(["miss", "miss", "hit built", "hit built"])
+      stored(root).size.should eq(2)
+    end
+  end
+end

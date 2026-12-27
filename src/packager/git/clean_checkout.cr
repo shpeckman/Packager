@@ -20,7 +20,7 @@ module Packager
     # that was written to it.
     #
     # *project* may be missing from the working tree. Raises `Error` when it is
-    # not inside a git repository or not part of *revision*.
+    # not inside a git repository, and `NotFound` when it is not part of *revision*.
     def self.open(project : String, revision : String = "HEAD", & : CleanCheckout -> T) : T forall T
       top, prefix = Git.locate(project)
       commit = Git.commit?(top, revision) || raise Error.new("unknown revision #{revision.inspect}")
@@ -31,7 +31,7 @@ module Packager
         # A post-checkout hook of the user must not change the clean tree.
         Git.run(top, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "--detach", tree, commit)
         directory = prefix.empty? ? tree : File.join(tree, prefix)
-        raise Error.new("#{prefix} does not exist in #{revision}") unless Dir.exists?(directory)
+        raise NotFound.new("#{prefix} does not exist in #{revision}") unless Dir.exists?(directory)
         yield new(directory, tree, commit)
       ensure
         remove(top, temporary)

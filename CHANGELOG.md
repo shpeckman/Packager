@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.13.0] - 2026-12-27
+
+### Added
+
+- add push rules, workflow inputs, merge and installer upgrades
+
 ## [0.12.0] - 2026-12-26
 
 ### Added

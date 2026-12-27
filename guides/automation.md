@@ -14,6 +14,31 @@ packager hook install test --jobs 4 --status
 - Both commands leave a `pre-push` hook alone that Packager did not install or that was changed since. Hook directories shared through the global or system Git configuration are refused.
 - `git push --no-verify` skips the hook, so it does not replace checks that the server enforces.
 
+### Push rules
+
+`pushes` in the manifest selects workflows by the pushed ref:
+
+```yaml
+pushes:
+  - refs: [refs/heads/**, refs/tags/v*]
+    workflows: [test]
+  - refs: [refs/tags/v*]
+    workflows: [publish]
+    phase: after
+```
+
+```sh
+packager hook install --rules
+```
+
+- `refs` are patterns for full ref names. `*` does not match a slash, `**` does.
+- `workflows` run in the listed order, each in a clean checkout of the pushed commit.
+- `phase: before`, the default, runs them before the push and stops it on failure. `phase: after` runs them in the background once the ref has reached the remote. Their output goes to `packager-push.log` in the Git directory.
+- After-push workflows are not run when the ref does not reach the remote within ten minutes.
+- The rules are read from the manifest of each pushed commit. Deleted refs and commits without a manifest run nothing.
+- Steps read the full ref name from `PACKAGER_REF`. A commit pushed under two matching refs runs the workflow once for each.
+- `--input NAME=VALUE` reaches the workflows that declare the input.
+
 ## Timers
 
 `packager timer install` runs a workflow on a schedule, with a systemd user timer:
@@ -26,7 +51,7 @@ packager timer uninstall test path/to/project
 ```
 
 - `--schedule` takes a systemd calendar expression. `systemd-analyze calendar 'Mon..Fri 09:00'` shows when one runs next. Runs may start up to a minute late.
-- `--config`, `--clean`, `--revision`, `--jobs`, `--container`, and `--status` work as in `packager run`. Without `--clean` or `--revision` the workflow runs in the project directory as it is at that time.
+- `--input`, `--config`, `--clean`, `--revision`, `--jobs`, `--container`, and `--status` work as in `packager run`. Without `--clean` or `--revision` the workflow runs in the project directory as it is at that time.
 - Each workflow of a project has at most one timer. Installing it again replaces the schedule and the options.
 - A run that was missed while the computer was off is caught up once. A run that is due while the previous one is still going starts when that one ends.
 - Steps get the `PATH` of the shell that installed the timer, but no other variables of that shell. Install the timer again after moving `packager` or changing `PATH`.
@@ -50,7 +75,7 @@ packager runner uninstall test
 - `--interval SECONDS` sets how often the runner asks, 60 by default and at least 10. While the remote cannot be reached, it asks less often, at most five minutes apart.
 - Each run uses a clean checkout of the commit, as `--revision` does. Your branches and working tree stay as they are.
 - When several commits arrive between two checks, only the newest one of each branch is tested. A commit that failed is not tested again, a run that was interrupted is.
-- `--status` sets the result as a commit status on GitHub or gitlab.com. `--jobs`, `--config`, and `--container` work as in `packager run`.
+- `--status` sets the result as a commit status on GitHub or gitlab.com. `--input`, `--jobs`, `--config`, and `--container` work as in `packager run`.
 - Steps run with your permissions, unless [`--container`](workflows.md#containers) isolates them. Watch only branches that people you trust can push to. Pull requests from forks are never tested.
 - There is at most one runner per workflow and project. Installing it again replaces it. Reinstall it after moving the project.
 - The service uses the `PATH` of the shell that installed it. Pass secrets with `systemctl --user edit UNIT.service` and an `EnvironmentFile=` line.
