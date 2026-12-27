@@ -127,6 +127,7 @@ describe("the user configuration and the pre-commit hook", () => {
 		expect(text).toContain("jobs 4");
 		expect(text).toContain("clean runs set a commit status");
 		expect(text).toContain("make format");
+		expect(text).toContain("runner interval 60s, init formats run");
 	});
 });
 

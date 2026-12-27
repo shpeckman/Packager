@@ -1,7 +1,7 @@
 // Failed runs of the project's timers and runners: which ones are new, and the request to repair one.
 
 import type { Project, Runner, Timer } from '../claude/types'
-import { errorOf, messageOf, type Output } from './packager'
+import { errorOf, messageOf, type Output, type Ready } from './packager'
 import { fenced, plainLines } from './run'
 
 /** How often a session looks for failed timer and runner runs, in milliseconds. */
@@ -32,8 +32,6 @@ export function runnerFailure(runner: Runner, branch: string): Failure | undefin
     unit: runner.unit,
   }
 }
-
-type Ready = Extract<Project, { state: 'ready' }>
 
 function failuresOf({ timers, runners }: Ready): Failure[] {
   const failures = [...timers.map(timerFailure), ...runners.flatMap(runner => runner.branches.map(branch => runnerFailure(runner, branch)))]

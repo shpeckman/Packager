@@ -24,6 +24,13 @@ describe("tool arguments", () => {
 		});
 	});
 
+	test("the user configuration is overridden only on request", () => {
+		expect(call("run", { workflow: "test", clean: true, no_container: true, no_status: true, no_user_config: true })).toEqual({
+			args: ["run", "test", "/w", "--clean", "--no-container", "--no-status", "--no-user-config"],
+		});
+		expect(call("run", { workflow: "test", no_status: false })).toEqual({ args: ["run", "test", "/w"] });
+	});
+
 	test.each([
 		[{ "a=b": "1" }, '"a=b" is not an input name'],
 		[{ "": "1" }, '"" is not an input name'],

@@ -344,9 +344,21 @@ describe("automation rows", () => {
 		expect(offers({ config: CONFIG, preCommit: { ...preCommit, origin: "changed" } })).toBe(0);
 	});
 
+	test("another program's pre-commit hook is shown only when there are commands to run", () => {
+		const preCommit = { path: "/work/app/.git/hooks/pre-commit", origin: "foreign" };
+		expect(shown({ config: CONFIG, preCommit })).toContain("owned by another program");
+		expect(shown({ config: { ...CONFIG, pre_commit: [] }, preCommit })).not.toContain("owned by another program");
+	});
+
 	test("the user configuration shows its values or its problem", () => {
-		expect(shown({ config: CONFIG })).toContain("jobs 4");
-		expect(shown({ config: { problem: "/run/jbos is not allowed" } })).toContain("/run/jbos");
+		for (const value of ["jobs 4", "runner interval 60s", "init formats run"]) {
+			expect(shown({ config: CONFIG })).toContain(value);
+			if (value !== "jobs 4") expect(shown({ config: { ...CONFIG, exists: false } })).not.toContain(value);
+		}
+		const problem = "invalid configuration /c/config.yml:\n- /run/jbos is not allowed";
+		const lines = open({ ...PROJECT, config: { problem } } as Project).panel.render(WIDTH);
+		expect(lines.filter((line) => line.includes("\n"))).toEqual([]);
+		for (const part of problem.split("\n")) expect(lines.some((line) => line.includes(part))).toBe(true);
 	});
 
 	test("an unreadable hook offers neither install nor removal", () => {

@@ -6,6 +6,9 @@ import { suggest } from './suggestions'
 
 export type { Hook, Manifest, PreCommitHook, Project, Runner, Timer, UserConfig, Workflow } from '../claude/types'
 
+/** A project whose manifest was read. */
+export type Ready = Extract<Project, { state: 'ready' }>
+
 export const BINARY = 'packager'
 
 export type Output = { exitCode: number; stdout: string; stderr: string }
@@ -138,18 +141,30 @@ export function secretsOf(workflow: Workflow, workflows: readonly Workflow[]): s
 
 const ORIGINS = { foreign: 'not written by packager', changed: 'changed by hand' } as const
 
-/** What the pre-commit hook does, in a few words. */
-export function describePreCommit(hook: PreCommitHook): string {
-  return hook.origin === 'packager' ? 'runs your pre_commit commands' : ORIGINS[hook.origin]
+/** The user's pre-commit commands; none when the configuration cannot be read. */
+export function preCommitCommands(config: Ready['config']): readonly string[][] {
+  return config === 'unknown' || 'problem' in config ? [] : config.pre_commit
 }
 
-/** The settings of the user's file that differ from the defaults, each in a few words. */
+/**
+ * What the pre-commit hook does, in a few words. Null for another program's hook
+ * when the user has no commands that it could run.
+ */
+export function describePreCommit(hook: PreCommitHook, config: Ready['config']): string | null {
+  if (hook.origin === 'packager') return 'runs your pre_commit commands'
+  if (hook.origin === 'changed') return ORIGINS.changed
+  if (preCommitCommands(config).length === 0) return null
+  return 'owned by another program; it runs your commands if it calls `packager hook pre-commit || exit $?`'
+}
+
+/** The settings of the user's file, each in a few words. */
 export function describeConfig(config: UserConfig): string[] {
-  const { run, pre_commit: commands } = config
+  const { run, runner, init, pre_commit: commands } = config
   return [
     ...(run.jobs > 1 ? [`jobs ${run.jobs}`] : []),
     ...(run.container === null ? [] : [`clean runs in ${run.container}`]),
     ...(run.status ? ['clean runs set a commit status'] : []),
+    ...(config.exists ? [`runner interval ${runner.interval}s`, `init formats ${init.formats.join(' ')}`] : []),
     ...commands.map(command => `pre-commit: ${command.join(' ')}`),
   ]
 }
@@ -188,7 +203,8 @@ export function describe(project: Project): string {
         lines.push(`runner ${runner.workflow}: ${runner.remote} ${runner.branches.join(', ')}, ${runner.active ? 'active' : 'stopped'}`)
       }
       if (hook !== null && hook !== 'unknown') lines.push(`push hook: ${describeHook(hook, folderOf(manifest.path))}`)
-      if (preCommit !== null && preCommit !== 'unknown') lines.push(`pre-commit hook: ${describePreCommit(preCommit)}`)
+      const commit = preCommit === null || preCommit === 'unknown' ? null : describePreCommit(preCommit, config)
+      if (commit !== null) lines.push(`pre-commit hook: ${commit}`)
       if (config !== 'unknown') {
         const settings = 'problem' in config ? [config.problem] : describeConfig(config)
         if (settings.length > 0) lines.push(`user configuration: ${settings.join(', ')}`)
