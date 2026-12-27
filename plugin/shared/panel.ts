@@ -231,12 +231,10 @@ function preCommitRows(
 function configRows(config: Ready["config"]): Row[] {
   if (config === "unknown") return [];
   if ("problem" in config) {
-    return config.problem
-      .split("\n")
-      .map((line, index) => ({
-        key: `config:problem:${index}`,
-        spans: [span(line, "warning")],
-      }));
+    return config.problem.split("\n").map((line, index) => ({
+      key: `config:problem:${index}`,
+      spans: [span(line, "warning")],
+    }));
   }
   return describeConfig(config).map((setting, index) => ({
     key: `config:${index}`,
