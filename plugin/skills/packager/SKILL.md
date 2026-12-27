@@ -46,7 +46,7 @@ Important behavior:
 - The output directory is excluded automatically and cannot be the project root.
 - `entrypoint` is optional but must identify a selected executable.
 - Sources must stay inside the canonical project root. Symbolic links, including symlinked ancestors, are rejected.
-- The installer stops when files already exist at its paths; `--force` replaces them, also for upgrades. Check the listed files before using it. For a shared prefix such as `/usr/local` or `~/.local`, do not select `README.md` or `LICENSE` in `files`; map them to `share/doc/NAME/` with `dependencies.files` and `bundle: true`.
+- The installer records its files in `share/packager/NAME.receipt` below the prefix and replaces unchanged recorded files on upgrades. It stops when other or edited files exist at its paths; `--force` replaces them. Check the listed files before using it. Installations by Packager 0.12.0 and older have no receipt, so their first upgrade needs `--force`. Files dropped by a new version stay on disk. For a shared prefix such as `/usr/local` or `~/.local`, do not select `README.md` or `LICENSE` in `files`; map them to `share/doc/NAME/` with `dependencies.files` and `bundle: true`.
 - Dependency mappings are optional and explicit. Do not bundle source libraries already compiled into a binary.
 
 ## Packaging actions
@@ -78,7 +78,7 @@ Action environment:
 
 `platforms: [x86_64, aarch64]` (also `riscv64`) builds separate packages named `NAME-VERSION-PLATFORM.FORMAT`. Pre-actions, collection, and packaging repeat for each platform; post-actions run once. Packager does not cross-compile: pre-actions must build for `$PACKAGER_PLATFORM` and replace the previous platform's files. An ELF `entrypoint` for another machine fails the build. The `.run` installer refuses other machines. Packager 0.7.1 and older reject `platforms`.
 
-Set `"repository"` (public repository, `run` format required) to `OWNER/NAME` for GitHub, `https://gitlab.com/GROUP/NAME`, or `https://tangled.org/HANDLE/NAME` to also write `install.sh` to the output directory. Upload it to the release with the `.run` files, under the tag `vVERSION` or `VERSION`; users then run the command that the build prints, on GitHub `curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | sh`, adding `-s -- --force` to upgrade. Upload with `glab release create TAG FILES...` on GitLab and `tangled artifact upload --tag TAG FILES...` on Tangled. It installs to `~/.local`, checks the pinned SHA-256, and stops when shared libraries are missing. Builds that leave out `run` or a declared platform write no script. Packager 0.8.0 and older reject `repository`; 0.9.1 and older accept only `OWNER/NAME`.
+Set `"repository"` (public repository, `run` format required) to `OWNER/NAME` for GitHub, `https://gitlab.com/GROUP/NAME`, or `https://tangled.org/HANDLE/NAME` to also write `install.sh` to the output directory. Upload it to the release with the `.run` files, under the tag `vVERSION` or `VERSION`; users then run the command that the build prints, on GitHub `curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | sh`, and again to upgrade. Upload with `glab release create TAG FILES...` on GitLab and `tangled artifact upload --tag TAG FILES...` on Tangled. It installs to `~/.local`, checks the pinned SHA-256, and stops when shared libraries are missing. Builds that leave out `run` or a declared platform write no script; for platforms built on separate machines, collect the packages in one directory and run `packager merge dist/*.run`, which writes `install.sh` and `SHA256SUMS` without rebuilding. Packager 0.8.0 and older reject `repository`; 0.9.1 and older accept only `OWNER/NAME`.
 
 Actions execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects. Prefer detached signatures over modifying artifacts after checksum generation.
 
@@ -100,11 +100,12 @@ workflows:
         run: [packager, ci, --reproducible]
 ```
 
-- Workflow fields: `description`, `needs`, `env`, `secrets`, `matrix`, `cache`, and required `steps`. Step fields: required `run`, plus `name`, `env`, `directory` relative to the project root, `timeout` in seconds, `when` (`success`, `failure`, `always`), and `continue-on-error`.
+- Workflow fields: `description`, `needs`, `env`, `secrets`, `inputs`, `matrix`, `cache`, and required `steps`. Step fields: required `run`, plus `name`, `env`, `directory` relative to the project root, `timeout` in seconds, `when` (`success`, `failure`, `always`), and `continue-on-error`.
 - `packager run NAME` runs `needs` first, each workflow once. After a failed step only steps with `when: failure` or `when: always` run, workflows that need the failed one are skipped, and the exit status is 1. `--dry-run` prints the steps, `--list` prints the workflows.
 - `--clean` runs in a temporary checkout of the last commit, `--revision REV` in one of another commit. Everything written there, including `dist/`, is removed afterwards, except cached directories. `--config` must name a file inside the repository.
 - `cache: { directories: [lib], key: [shard.lock] }` keeps directories between `--clean` and `--revision` runs while the contents of the key files stay the same. Both lists are required and hold literal relative paths. Entries never change for the same key. Nothing is stored after a failed step, even with `continue-on-error`, and the cache is not used when one of the directories exists before the first step. Compiler upgrades do not change the key. Do not cache committed directories or secrets.
 - `matrix` maps keys to lists of strings (`python: ["3.9", "3.13"]`) and runs the workflow once per combination. `{matrix.KEY}` is replaced in `run`, `name`, `directory`, `env` values, and `cache` paths.
+- `inputs: { tag: { description: Release to import, default: v1 } }` declares values for `packager run NAME --input tag=v2`; without `default` the input is required. `{input.NAME}` is replaced in the same places as `{matrix.KEY}`. Values are not masked; use `secrets` for confidential ones.
 - `--jobs N` runs up to N workflows and matrix combinations at once; the default is 1. They share the project directory and must not write the same paths.
 - `--container IMAGE` runs every step in a new rootless Podman container that sees only the checkout. It requires `--clean` or `--revision`; push hooks and runners always have a commit. The image must contain the tools, git commands on the project do not work in steps, and only workflow variables and declared secrets are passed.
 - `run` is an argument array without implicit shell. `packager` as executable means the running binary; pass `--config` in that step when the manifest is not the default one.
@@ -114,9 +115,10 @@ workflows:
 - `secrets` lists names of environment variables that must be set. Their values are masked in output. Never write a secret value into the manifest.
 - `--status` sets the commit status `packager/WORKFLOW` through `gh` on GitHub or `glab` on gitlab.com; Tangled is not supported. It needs `--clean` or `--revision` and a commit that is already on the server. Statuses are visible to others, so use it only when the user asks.
 - `packager hook install NAME` writes a `pre-push` hook that tests the newest commit of each pushed branch or tag in a clean checkout and stops the push on failure. With `--status` it reports passed commits after the push. It changes the user's repository, so install it only when the user asks. `packager hook uninstall` removes it. A hook that was changed after its installation is neither replaced nor removed.
+- `pushes: [{ refs: [refs/tags/v*], workflows: [publish], phase: after }]` at the manifest root maps pushed refs to workflows for `packager hook install --rules`. `phase` is `before` (default, failure stops the push) or `after` (in the background once the push has arrived, log in `packager-push.log` in the Git directory). `*` does not match a slash, `**` does. Steps read the ref from `PACKAGER_REF`. Installing it changes the repository, so do it only when the user asks.
 - `packager timer install NAME --schedule WHEN` runs the workflow on a systemd calendar schedule (`daily`, `'Mon..Fri 09:00'`) with a user timer. It accepts `--config`, `--clean`, `--revision`, `--jobs`, `--container`, and `--status`. `packager timer list` shows all timers with their next and last run, `packager timer uninstall NAME [PROJECT]` removes one. Steps get the `PATH` from the installation but no other shell variables.
 - `packager runner install NAME --branch BRANCH` installs a systemd user service that tests every new commit on that branch of the remote, wherever it was pushed from. It changes the user's machine and runs code from the remote with their permissions unless `--container` isolates it, so install it only when they ask. `packager runner list` shows the last results.
-- `build` and `ci` never start workflows. Packager 0.5.0 and older reject manifests with `workflows`; later versions reject workflow fields they do not know.
+- `build` and `ci` never start workflows. Packager 0.5.0 and older reject manifests with `workflows`, 0.12.0 and older those with `pushes` or `inputs`; later versions reject workflow fields they do not know.
 
 Workflow steps have the same trust boundary as actions.
 
@@ -136,6 +138,9 @@ packager run test --clean
 packager run test --clean --status
 packager run test --clean --container IMAGE
 packager hook install test
+packager hook install --rules
+packager run vendor --input tag=v1.2.0
+packager merge dist/*.run
 packager hook uninstall
 packager timer install test --schedule daily
 packager timer list

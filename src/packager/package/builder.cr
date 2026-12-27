@@ -69,7 +69,7 @@ module Packager
           [{staged_path, artifact.path}, {staged_path + ".sha256", artifact.path + ".sha256"}]
         end
         moves << {stage_install_script(pending, workspace), script} if script
-        publish(moves, workspace)
+        Publication.publish(moves, workspace)
         pending.map { |entry| entry[0] }
       end
     end
@@ -195,7 +195,7 @@ module Packager
 
     private def build_format(format : String, platform : String?, directory : String, workspace : String) : Tuple(Artifact, String)
       staging = File.join(directory, "root")
-      basename = {@manifest.name, @manifest.version, platform}.to_a.compact.join('-') + ".#{format}"
+      basename = @manifest.package_name(format, platform)
       destination = File.join(@output, basename)
       staged_path = File.join(workspace, "artifacts", basename)
       Dir.mkdir_p(File.dirname(staged_path))
@@ -267,31 +267,6 @@ module Packager
       path = File.join(workspace, InstallScript::FILENAME)
       InstallScript.write(path, @manifest, @manifest.repository.not_nil!, packages)
       path
-    end
-
-    # Renames each staged file to its destination, or restores all destinations.
-    private def publish(moves : Array(Tuple(String, String)), workspace : String) : Nil
-      backups = [] of Tuple(String, String)
-      published = [] of String
-      begin
-        moves.each do |_, path|
-          next unless File.exists?(path) || File.symlink?(path)
-          backup = File.join(workspace, "backups", File.basename(path))
-          Dir.mkdir_p(File.dirname(backup))
-          File.rename(path, backup)
-          backups << {backup, path}
-        end
-        moves.each do |staged_path, path|
-          File.rename(staged_path, path)
-          published << path
-        end
-      rescue ex : Exception
-        published.reverse_each do |path|
-          File.delete(path) if File.exists?(path) || File.symlink?(path)
-        end
-        backups.reverse_each { |backup, destination| File.rename(backup, destination) }
-        raise ex
-      end
     end
   end
 end

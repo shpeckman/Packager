@@ -11,20 +11,22 @@ module Packager
       packager check [PROJECT] [--config PATH] [--json]
       packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--platform PLATFORM] [--json]
       packager ci [PROJECT] [--tag TAG] [--reproducible] [BUILD OPTIONS]
-      packager run NAME [PROJECT] [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N] [--container IMAGE] [--status]
+      packager run NAME [PROJECT] [--input NAME=VALUE]... [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N] [--container IMAGE] [--status]
       packager run --list [PROJECT] [--config PATH] [--json]
-      packager hook install NAME [PROJECT] [--config PATH] [--jobs N] [--container IMAGE] [--status]
+      packager hook install NAME [PROJECT] [--input NAME=VALUE]... [--config PATH] [--jobs N] [--container IMAGE] [--status]
+      packager hook install --rules [PROJECT] [--input NAME=VALUE]... [--config PATH] [--jobs N] [--container IMAGE] [--status]
       packager hook uninstall [PROJECT]
-      packager timer install NAME [PROJECT] --schedule WHEN [--config PATH] [--clean] [--revision REV] [--jobs N] [--container IMAGE] [--status]
+      packager timer install NAME [PROJECT] --schedule WHEN [--input NAME=VALUE]... [--config PATH] [--clean] [--revision REV] [--jobs N] [--container IMAGE] [--status]
       packager timer uninstall NAME [PROJECT]
       packager timer list [--json]
-      packager runner install NAME [PROJECT] [--branch BRANCH]... [--remote REMOTE] [--interval SECONDS] [--config PATH] [--jobs N] [--container IMAGE] [--status]
+      packager runner install NAME [PROJECT] [--input NAME=VALUE]... [--branch BRANCH]... [--remote REMOTE] [--interval SECONDS] [--config PATH] [--jobs N] [--container IMAGE] [--status]
       packager runner uninstall NAME [PROJECT]
       packager runner list [--json]
       packager schema [--output PATH]
       packager skill
       packager inspect ARTIFACT [--json]
       packager verify ARTIFACT... [--require-checksum]
+      packager merge ARTIFACT... [--project PATH] [--config PATH] [--json]
 
     Formats:
       tar.gz  Reproducible gzip-compressed tar archive
@@ -83,10 +85,10 @@ module Packager
       cache : CacheStore? = nil,
       container : Container? = nil do
       # Returns a runner whose *packager* and *parallel* mean the same as for `WorkflowRunner.new`.
-      def runner(stdout : IO, stderr : IO, reporter : Reporter?, packager : String, cancellation : Cancellation, parallel : Int32) : WorkflowRunner
+      def runner(stdout : IO, stderr : IO, reporter : Reporter?, packager : String, cancellation : Cancellation, parallel : Int32, inputs : Hash(String, String)) : WorkflowRunner
         WorkflowRunner.new(
           builder.root, builder.manifest, stdout, stderr, reporter, packager,
-          environment: environment, cancellation: cancellation, parallel: parallel, cache: cache, container: container
+          environment: environment, cancellation: cancellation, parallel: parallel, cache: cache, container: container, inputs: inputs
         )
       end
     end
@@ -99,8 +101,13 @@ module Packager
       getter? help = false
       getter? status = false
       getter jobs = 1
+      # The values given with `--input`.
+      getter inputs = {} of String => String
       # The commit to run in a temporary checkout, or `nil` for the project as it is.
       property revision : String? = nil
+
+      # The pushed ref that steps get as `PACKAGER_REF`.
+      property ref : String? = nil
       @config : String? = nil
       # The image for the containers of the steps, or `nil` to run them directly.
       @image : String? = nil
@@ -126,6 +133,12 @@ module Packager
         options.on("-j N", "--jobs N", "Run up to N jobs at once (default: 1)") do |value|
           @jobs = value.to_i? || 0
           raise Error.new("--jobs must be a whole number of at least 1: #{value.inspect}") if @jobs < 1
+        end
+        options.on("--input NAME=VALUE", "Set an input of the workflow; may be repeated") do |value|
+          name, separator, given = value.partition('=')
+          raise Error.new("--input must have the form NAME=VALUE: #{value.inspect}") if name.empty? || separator.empty?
+          raise Error.new("--input #{name} is given twice") if @inputs.has_key?(name)
+          @inputs[name] = given
         end
         options.on("--container IMAGE", "Run every step in a podman container of IMAGE") do |value|
           # podman would read it as an option.
@@ -172,7 +185,7 @@ module Packager
         arguments << "--jobs" << @jobs.to_s if @jobs > 1
         @image.try { |image| arguments << "--container" << image }
         arguments << "--status" if @status
-        arguments
+        arguments.concat(input_arguments)
       end
 
       # Returns the arguments that `#register_unattended` parses back to the
@@ -185,7 +198,11 @@ module Packager
         # Without a checkout the manifest may be outside the repository, or there may be none.
         @config.try { |path| arguments << "--config" << File.expand_path(path, File.realpath(project)) }
         arguments << "--jobs" << @jobs.to_s if @jobs > 1
-        arguments
+        arguments.concat(input_arguments)
+      end
+
+      private def input_arguments : Array(String)
+        @inputs.flat_map { |name, value| ["--input", "#{name}=#{value}"] }
       end
 
       # Returns the repository whose commit gets the status, or `nil` without `--status`.
@@ -204,7 +221,9 @@ module Packager
             manifest = Path[builder.config_path].relative_to(builder.root).to_s
             cache = CacheStore.new(checkout.project, manifest, stderr, checkout.tree, @image)
             container = @image.try { |image| Container.new(image, checkout.tree) }
-            yield Workspace.new(builder, Git.environment, checkout.commit, cache, container)
+            environment = Git.environment
+            @ref.try { |ref| environment["PACKAGER_REF"] = ref }
+            yield Workspace.new(builder, environment, checkout.commit, cache, container)
           end
         else
           yield Workspace.new(Builder.new(project, @config, stdout: stdout, stderr: stderr))
@@ -323,6 +342,8 @@ module Packager
         inspect(args)
       when "verify"
         verify(args)
+      when "merge"
+        merge(args)
       else
         raise Error.new("unknown command #{command.inspect}; run `packager --help`")
       end
@@ -486,6 +507,7 @@ module Packager
         raise Error.new("run accepts at most one project directory") if args.size > 1
         project = args[0]? || "."
         raise Error.new("--json requires --list") if settings.json? && !settings.list?
+        raise Error.new("--input cannot be combined with --list") if settings.list? && !settings.inputs.empty?
         if settings.status? && (settings.list? || settings.dry_run?)
           raise Error.new("--status cannot be combined with --list or --dry-run")
         end
@@ -494,7 +516,7 @@ module Packager
         Cancellation.trap do |cancellation|
           settings.open(project, @stdout, @stderr) do |workspace|
             if name
-              runner = workspace.runner(@stdout, @stderr, reporter, @packager, cancellation, settings.jobs)
+              runner = workspace.runner(@stdout, @stderr, reporter, @packager, cancellation, settings.jobs, settings.inputs)
               if settings.dry_run?
                 runner.preview(name)
               elsif repository && (commit = workspace.commit)
@@ -520,6 +542,10 @@ module Packager
       width = workflows.keys.max_of(&.size)
       workflows.each do |name, workflow|
         @stdout.puts("#{name.ljust(width)}  #{workflow.description}".rstrip)
+        workflow.inputs.each do |input_name, input|
+          value = input.default.try { |default| "=#{default}" }
+          @stdout.puts("#{" " * width}    --input #{input_name}#{value}  #{input.description}".rstrip)
+        end
       end
     end
 
@@ -544,6 +570,7 @@ module Packager
           "description" => workflow.description,
           "needs"       => workflow.needs,
           "matrix"      => workflow.matrix,
+          "inputs"      => workflow.inputs.transform_values { |input| {"description" => input.description, "default" => input.default} },
           "secrets"     => workflow.secrets,
           "steps"       => workflow.steps.map { |step| {"name" => step.name, "run" => step.run} },
         }
@@ -590,12 +617,16 @@ module Packager
       when "pre-push"
         # Called by the installed hook.
         pre_push(args)
+      when "after-push"
+        # Started in the background by pre-push.
+        after_push(args)
       when "report"
         # Started in the background by pre-push.
         report_status(args)
       when nil, "--help", "-h"
-        @stdout.puts("Usage: packager hook install NAME [PROJECT] [OPTIONS]")
-        @stdout.puts("       packager hook uninstall [PROJECT]")
+        @stdout.puts "Usage: packager hook install NAME [PROJECT] [OPTIONS]"
+        @stdout.puts "       packager hook install --rules [PROJECT] [OPTIONS]"
+        @stdout.puts "       packager hook uninstall [PROJECT]"
       else
         raise Error.new("unknown hook command #{action.inspect}; use packager hook install or packager hook uninstall")
       end
@@ -603,24 +634,67 @@ module Packager
 
     private def install_hook(args : Array(String)) : Nil
       settings = RunSettings.new
+      rules = false
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager hook install NAME [PROJECT] [OPTIONS]"
+        options.banner = "Usage: packager hook install NAME [PROJECT] [OPTIONS]\n       packager hook install --rules [PROJECT] [OPTIONS]"
+        options.on("--rules", "Run the workflows that the manifest's pushes select for each pushed ref") { rules = true }
         settings.register_common(options)
       end
       parser.parse(args)
       if settings.help?
-        @stdout.puts(parser)
+        @stdout.puts parser
         return
       end
-      name = args.shift? || raise Error.new("hook install requires a workflow name; use packager run --list to see the available workflows")
+
+      name = args.shift? unless rules
+      unless name || rules
+        raise Error.new("hook install requires a workflow name; use packager run --list to see the available workflows")
+      end
       raise Error.new("hook install accepts at most one project directory") if args.size > 1
       project = args[0]? || "."
+
       # Reports an unknown workflow now instead of at the next push.
-      settings.open(project, @stdout, @stderr) { |workspace| WorkflowPlan.new(workspace.builder.manifest.workflows, name) }
+      settings.open(project, @stdout, @stderr) do |workspace|
+        manifest = workspace.builder.manifest
+        if name
+          WorkflowPlan.new(manifest.workflows, name, settings.inputs)
+        else
+          check_push_rules(manifest, settings.inputs)
+        end
+      end
       Cancellation.trap { |cancellation| settings.pull_image(@stderr, cancellation) }
+
       path = PushHook.install(project, name, @packager, settings.common_arguments(project))
-      @stdout.puts("installed #{path}")
-      @stdout.puts("every push now runs the workflow #{name} first; packager hook uninstall stops that")
+      @stdout.puts "installed #{path}"
+      if name
+        @stdout.puts "every push now runs the workflow #{name} first; packager hook uninstall stops that"
+      else
+        @stdout.puts "every push now runs the workflows that the manifest's pushes select; packager hook uninstall stops that"
+      end
+    end
+
+    private def check_push_rules(manifest : Manifest, inputs : Hash(String, String)) : Nil
+      raise Error.new("hook install --rules requires pushes in the manifest") if manifest.pushes.empty?
+      names = manifest.pushes.flat_map(&.workflows).uniq!
+      declared = names.flat_map do |name|
+        accepted = accepted_inputs(manifest, name, inputs)
+        WorkflowPlan.new(manifest.workflows, name, accepted)
+        accepted.keys
+      end
+      inputs.each_key do |input|
+        raise Error.new("no workflow in the manifest's pushes has an input #{input.inspect}") unless declared.includes?(input)
+      end
+    end
+
+    # One hook serves several workflows, so each gets only the inputs it declares.
+    private def accepted_inputs(manifest : Manifest, name : String, inputs : Hash(String, String)) : Hash(String, String)
+      workflows = manifest.workflows
+      planned = Workflow.order(workflows, name)
+      inputs.select { |input, _| planned.any? { |workflow| workflows[workflow].inputs.has_key?(input) } }
+    end
+
+    private def pushed_workflows(manifest : Manifest, ref : String, phase : PushRule::Phase) : Array(String)
+      manifest.pushes.select { |rule| rule.phase == phase && rule.match?(ref) }.flat_map(&.workflows).uniq!
     end
 
     private def uninstall_hook(args : Array(String)) : Nil
@@ -676,7 +750,7 @@ module Packager
       settings.check_container!
       settings.status_repository(project)
       # Reports an unknown workflow now rather than at the first run.
-      settings.open(project, @stdout, @stderr) { |workspace| WorkflowPlan.new(workspace.builder.manifest.workflows, name) }
+      settings.open(project, @stdout, @stderr) { |workspace| WorkflowPlan.new(workspace.builder.manifest.workflows, name, settings.inputs) }
       Cancellation.trap { |cancellation| settings.pull_image(@stderr, cancellation) }
       path = Timer.install(project, name, schedule, @packager, settings.unattended_arguments(project))
       @stdout.puts("installed #{path}")
@@ -761,7 +835,7 @@ module Packager
       raise Error.new("runner install accepts at most one project directory") if args.size > 1
       project = args[0]? || "."
       # Reports an unknown workflow now rather than at the next commit.
-      settings.open(project, @stdout, @stderr) { |workspace| WorkflowPlan.new(workspace.builder.manifest.workflows, name) }
+      settings.open(project, @stdout, @stderr) { |workspace| WorkflowPlan.new(workspace.builder.manifest.workflows, name, settings.inputs) }
       remote = settings.remote(project, name, Cancellation.new)
       settings.status_repository(remote)
       branches = settings.existing_branches(remote)
@@ -833,7 +907,7 @@ module Packager
         runner.watch(settings.interval) do |commit|
           settings.revision = commit
           settings.open(project, @stdout, @stderr) do |workspace|
-            workspace.runner(@stdout, @stderr, nil, @packager, cancellation, settings.jobs).run(name)
+            workspace.runner(@stdout, @stderr, nil, @packager, cancellation, settings.jobs, settings.inputs).run(name)
           end
         end
       end
@@ -842,48 +916,114 @@ module Packager
     private def pre_push(args : Array(String)) : Nil
       settings = RunSettings.new
       OptionParser.parse(args) { |options| settings.register_common(options) }
-      raise Error.new("hook pre-push is run by git; use packager hook install") unless args.size == 4
-      name, project, _, url = args
+      # Git adds the name and the URL of the remote. A hook for the manifest's
+      # push rules names no workflow.
+      name = args.shift? if args.size == 4
+      raise Error.new("hook pre-push is run by git; use packager hook install") unless args.size == 3
+      project, _, url = args
+
       # The project itself may be missing from the working tree.
       top, _ = Git.locate(project)
-      results = [] of {String, String}
+      updates = PushHook.updates(top, @stdin)
+      updates = updates.uniq(&.commit) if name
+      results = [] of {String, String, String}
+      background = [] of PushHook::Update
       Cancellation.trap do |cancellation|
-        PushHook.commits(top, @stdin).each do |commit|
-          @stderr.puts("packager: running #{name} for #{commit[0, 12]}")
-          settings.revision = commit
-          elapsed = Time.measure do
-            # Standard output belongs to git push.
-            settings.open(project, @stderr, @stderr) do |workspace|
-              workspace.runner(@stderr, @stderr, nil, @packager, cancellation, settings.jobs).run(name)
+        updates.each do |update|
+          settings.revision = update.commit
+          settings.ref = update.ref
+          # Standard output belongs to git push.
+          settings.open(project, @stderr, @stderr) do |workspace|
+            manifest = workspace.builder.manifest
+            names = name ? [name] : pushed_workflows(manifest, update.ref, :before)
+            names.each do |workflow|
+              @stderr.puts "packager: running #{workflow} for #{update.commit[0, 12]}"
+              inputs = name ? settings.inputs : accepted_inputs(manifest, workflow, settings.inputs)
+              elapsed = Time.measure do
+                workspace.runner(@stderr, @stderr, nil, @packager, cancellation, settings.jobs, inputs).run(workflow)
+              end
+              results << {workflow, update.commit, "Passed in #{CommitStatus.duration(elapsed)}"}
             end
+            background << update unless name || pushed_workflows(manifest, update.ref, :after).empty?
           end
-          results << {commit, "Passed in #{CommitStatus.duration(elapsed)}"}
         end
       end
+
+      background.each { |update| start_after_push(top, project, url, update, settings) }
       return if results.empty? || !settings.status?
       if repository = Repository.resolve(url)
-        start_report(top, repository, name, results)
+        results.group_by(&.[0]).each do |workflow, passed|
+          start_report(top, repository, workflow, passed.map { |_, commit, description| {commit, description} }.uniq!(&.[0]))
+        end
       else
-        @stderr.puts("packager: no commit status, the remote is not on GitHub or gitlab.com")
+        @stderr.puts "packager: no commit status, the remote is not on GitHub or gitlab.com"
       end
+    end
+
+    private def start_after_push(top : String, project : String, url : String, update : PushHook::Update, settings : RunSettings) : Nil
+      command = [@packager, "hook", "after-push"] + settings.common_arguments(project)
+      command.push("--", File.expand_path(project), url, update.ref, update.id, update.commit)
+      log = start_detached(top, "packager-push.log", command)
+      @stderr.puts "packager: more workflows for #{update.ref} run after the push; their output is in #{log}"
+    end
+
+    private def after_push(args : Array(String)) : Nil
+      settings = RunSettings.new
+      OptionParser.parse(args) { |options| settings.register_common(options) }
+      raise Error.new("hook after-push is run by the push hook; use packager hook install") unless args.size == 5
+      project, url, ref, id, commit = args
+      settings.revision = commit
+      settings.ref = ref
+      top, _ = Git.locate(project)
+      repository = Repository.resolve(url) if settings.status?
+      failures = [] of String
+
+      Cancellation.trap do |cancellation|
+        PushArrival.wait(top, url, ref, id, cancellation)
+        settings.open(project, @stdout, @stderr) do |workspace|
+          manifest = workspace.builder.manifest
+          pushed_workflows(manifest, ref, :after).each do |name|
+            @stderr.puts "#{Time.utc.to_rfc3339} running #{name} for #{ref} at #{commit[0, 12]}"
+            runner = workspace.runner(@stdout, @stderr, nil, @packager, cancellation, settings.jobs,
+              accepted_inputs(manifest, name, settings.inputs))
+            begin
+              if repository
+                CommitStatus.new(repository, commit, name).track(@stderr) { runner.run(name) }
+              else
+                runner.run(name)
+              end
+              @stderr.puts "#{Time.utc.to_rfc3339} #{name} passed"
+            rescue error : Interrupted
+              raise error
+            rescue error : Error
+              # The workflows are independent, so the others still run.
+              failures << "#{name}: #{error.message}"
+            end
+          end
+        end
+      end
+      raise Error.new(failures.join('\n')) unless failures.empty?
+    end
+
+    # Starts *command* so that it outlives the push, and returns the path of its log.
+    private def start_detached(top : String, log_name : String, command : Array(String)) : String
+      log = Git.path(top, log_name)
+      # A session of its own keeps the process alive when the terminal closes.
+      Process.find_executable("setsid").try { |setsid| command = [setsid] + command }
+      # An earlier process may still be writing, so only a large log starts over.
+      File.write(log, "") if (File.info?(log).try(&.size) || 0) > REPORT_LOG_LIMIT
+      File.open(log, "a") do |file|
+        Process.new(command.first, command[1..], env: Git.environment, chdir: "/",
+          input: Process::Redirect::Close, output: file, error: file)
+      end
+      log
     end
 
     # The host accepts a status only after the push, which waits for the hook to end.
     private def start_report(top : String, repository : Repository, name : String, results : Array({String, String})) : Nil
-      log = Git.path(top, "packager-status.log")
       command = [@packager, "hook", "report", "--", repository.host, repository.owner, repository.name, name]
       results.each { |commit, description| command << commit << description }
-      # A session of its own keeps the report alive when the terminal closes.
-      Process.find_executable("setsid").try { |setsid| command.unshift(setsid) }
-      # An earlier report may still be writing, so only a large log starts over.
-      large = (File.info?(log).try(&.size) || 0) > REPORT_LOG_LIMIT
-      File.write(log, "") if large
-      File.open(log, "a") do |file|
-        Process.new(
-          command.first, command[1..], env: Git.environment, chdir: "/",
-          input: Process::Redirect::Close, output: file, error: file
-        )
-      end
+      log = start_detached(top, "packager-status.log", command)
       @stderr.puts("packager: the commit status follows after the push; problems are logged to #{log}")
     end
 
@@ -1009,6 +1149,36 @@ module Packager
         several ? "#{path}: #{message}" : message
       end
       raise Error.new(failures.join('\n')) unless failures.empty?
+    end
+
+    private def merge(args : Array(String)) : Nil
+      project = "."
+      config = nil
+      json = false
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager merge ARTIFACT... [options]"
+        options.on("--project PATH", "Project with the manifest (default: .)") { |value| project = value }
+        options.on("--config PATH", "Manifest path relative to the project") { |value| config = value }
+        options.on("--json", "Write the result as JSON") { json = true }
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      if help
+        @stdout.puts(parser)
+        return
+      end
+
+      merge = Merge.new(project, config)
+      written = merge.run(args)
+      if json
+        @stdout.puts({files: written}.to_pretty_json)
+        return
+      end
+      written.each { |path| @stdout.puts("Created #{path}") }
+      if written.any? { |path| File.basename(path) == InstallScript::FILENAME }
+        @stdout.puts("Install command: #{InstallScript.command(merge.manifest.repository.not_nil!)}")
+      end
     end
 
     private def verify_artifact(path : String, require_checksum : Bool) : Nil

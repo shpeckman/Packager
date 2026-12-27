@@ -385,3 +385,23 @@ describe "--container" do
     end
   end
 end
+
+describe "pushed refs in containers" do
+  it "passes the ref to the container" do
+    with_fake_podman("test:\n  steps:\n    - run: [\"true\"]\n") do |project|
+      File.write(File.join(project.path, "packager.yml"),
+        "pushes:\n  - refs: [refs/heads/main]\n    workflows: [test]\n", mode: "a")
+      commit = commit_all(project.path)
+      executable = File.join(project.root, "packager")
+      File.write(executable, EXECUTABLE)
+      File.chmod(executable, 0o755)
+      errors = IO::Memory.new
+      with_environment(project.environment) do
+        input = IO::Memory.new("HEAD #{commit} refs/heads/main #{"0" * 40}\n")
+        Packager::CLI.new(["hook", "pre-push", "--container", IMAGE, project.path, "origin", "unused"],
+          IO::Memory.new, errors, input, executable).run.should eq(0), errors.to_s
+      end
+      project.fake_file("env").lines.should contain("PACKAGER_REF=refs/heads/main")
+    end
+  end
+end

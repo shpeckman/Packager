@@ -323,9 +323,12 @@ describe Packager do
       Packager::Command.run!(installer, ["--prefix", prefix])
       names.each { |name| File.read(File.join(prefix, "assets", name)).should eq("packaged\n") }
 
+      Packager::Command.run!(installer, ["--prefix", prefix])
+      names.each { |name| File.write(File.join(prefix, "assets", name), "edited\n") }
       result = Packager::Command.run(installer, ["--prefix", prefix])
       result.status.exit_code.should eq(1)
       names.each { |name| result.output.should contain("  #{prefix}/assets/#{name}\n") }
+      names.each { |name| File.read(File.join(prefix, "assets", name)).should eq("edited\n") }
 
       victim = File.join(root, "victim")
       File.write(victim, "unchanged\n")

@@ -2,20 +2,21 @@ require "../error"
 require "./git"
 
 module Packager
-  # The git hook that runs a workflow before every push.
+  # The git hook that runs workflows for every push.
   module PushHook
     MARKER = "# Installed by `packager hook install`; running it again replaces this file."
 
     # The whole hook: one command of plain and quoted words, as `Process.quote_posix` writes them.
     private WORD    = %q((?:[^\s'"\\\\$`;&|<>()#*?\[\]{}~!]|'[^']*'|"'")+)
-    private PATTERN = /\A#!\/bin\/sh\n#{Regex.escape(MARKER)}\nexec #{WORD} hook pre-push(?: #{WORD})* -- #{WORD} #{WORD} "\$@"\n\z/
+    private PATTERN = /\A#!\/bin\/sh\n#{Regex.escape(MARKER)}\nexec #{WORD} hook pre-push(?: #{WORD})* --(?: #{WORD})? #{WORD} "\$@"\n\z/
 
     # Installs the hook for the repository of *project* and returns its path.
     #
+    # Without a *workflow*, the hook follows the `pushes` rules of the manifest.
     # The hook runs *packager* with *arguments*, followed by *workflow*, the
     # project path and the remote. Raises `Error` instead of replacing a hook
     # that Packager did not install, or that was changed since, or writing to hooks shared by all repositories.
-    def self.install(project : String, workflow : String, packager : String, arguments : Array(String)) : String
+    def self.install(project : String, workflow : String?, packager : String, arguments : Array(String)) : String
       root = File.realpath(project)
       directory = Git.locate(root)[1].presence || "."
       reject_shared_hooks!(root)
@@ -27,7 +28,7 @@ module Packager
         in .packager?
         end
       end
-      command = [packager, "hook", "pre-push"] + arguments + ["--", workflow, directory]
+      command = [packager, "hook", "pre-push"] + arguments + ["--", workflow, directory].compact
       Dir.mkdir_p(File.dirname(path))
       File.write(path, "#!/bin/sh\n#{MARKER}\nexec #{Process.quote_posix(command)} \"$@\"\n")
       File.chmod(path, 0o755)
@@ -50,21 +51,27 @@ module Packager
       path
     end
 
-    # Returns the commits that a push sends, read from the *input* of a pre-push hook.
+    # A pushed ref of the remote and the commit it is to point to.
+    record Update, ref : String, id : String, commit : String
+
+    # Returns the updates in the *input* git gives a pre-push hook.
     #
     # Deleted refs and tags that do not point to a commit are left out.
-    def self.commits(root : String, input : IO) : Array(String)
-      commits = [] of String
+    def self.updates(root : String, input : IO) : Array(Update)
+      updates = [] of Update
       input.each_line do |line|
         next if line.blank?
         # LOCAL_REF LOCAL_ID REMOTE_REF REMOTE_ID, where LOCAL_REF may be an expression with spaces.
-        id = line.split(' ')[-3]? || raise Error.new("unexpected pre-push input: #{line.inspect}")
+        words = line.split(' ')
+        raise Error.new("unexpected pre-push input: #{line.inspect}") if words.size < 4
+        id, ref = words[-3], words[-2]
         next if id.each_char.all?('0')
         # A tag may name a tree or a file, which no workflow can check out.
         next unless Git.object_type(root, id) == "commit"
-        commits << (Git.commit?(root, id) || raise Error.new("could not read the pushed commit #{id}"))
+        commit = Git.commit?(root, id) || raise Error.new("could not read the pushed commit #{id}")
+        updates << Update.new(ref, id, commit)
       end
-      commits.uniq!
+      updates
     end
 
     private enum Origin

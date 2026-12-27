@@ -27,6 +27,8 @@ module Packager
       platform=#{platform}
       mode=install
       force=false
+      receipt=share/packager/#{manifest.name}.receipt
+      receipt_header="packager receipt 1"
 
       usage() {
         cat <<EOF
@@ -36,7 +38,7 @@ module Packager
 
       Install #{manifest.name} #{manifest.version}.
         --prefix DIRECTORY  Override the configured absolute installation prefix
-        --force             Replace existing files
+        --force             Replace changed files and files of other origin
         --list              List packaged files without installing
         --verify            Verify the embedded archive without installing
         --help              Show this help
@@ -135,9 +137,76 @@ module Packager
           printf '%s\n' "$program: a directory is in the place of a packaged file: $existing" >&2
           exit 1
         fi
-        if [ -e "$existing" ] && [ ! -d "$existing" ]; then
+        if [ -e "$existing" ] && [ ! -d "$existing" ] && ! owned "$2"; then
           printf '  %s\n' "$existing" >> "$work/conflicts"
         fi
+      }
+
+      # Succeeds when no symbolic link or unsafe component is in the path.
+      safe() {
+        (check_destination "$1") 2>/dev/null
+      }
+
+      checksum() {
+        line=$({ sha256sum < "$1"; } 2>/dev/null) || return 1
+        printf '%s' "${line%% *}"
+      }
+
+      # Copies the receipt of the previous installation to the workspace. It has a line
+      # "f SHA256 PATH" for each file and "d PATH/" for each directory that was created.
+      load_receipt() {
+        : > "$work/receipt"
+        safe "$receipt" && [ -f "$prefix/$receipt" ] && [ -r "$prefix/$receipt" ] || return 0
+        IFS= read -r header < "$prefix/$receipt" || return 0
+        [ "$header" = "$receipt_header" ] || return 0
+        cat "$prefix/$receipt" > "$work/receipt"
+      }
+
+      # Succeeds for a file of the previous installation that has not changed since.
+      owned() {
+        [ -s "$work/receipt" ] && [ -f "$prefix/$1" ] || return 1
+        sum=$(checksum "$prefix/$1") || return 1
+        grep -Fxq -e "f $sum $1" "$work/receipt"
+      }
+
+      # Records the installed files. Files that only the previous version had stay recorded.
+      write_receipt() {
+        safe "$receipt" && safe "$receipt.new" && [ ! -d "$prefix/$receipt" ] || return 1
+        command -v sha256sum >/dev/null 2>&1 || return 1
+        for directory in share share/packager; do
+          if [ ! -d "$prefix/$directory" ]; then
+            mkdir "$prefix/$directory" 2>/dev/null || return 1
+            printf 'd %s/\\n' "$directory" >> "$work/directories"
+          fi
+        done
+        while IFS= read -r entry; do
+          case "$entry" in
+            "d "*) printf '%s\\n' "$entry" >> "$work/directories" ;;
+            "f "*)
+              relative=${entry#f * }
+              if ! grep -Fxq -e "f $relative/" "$work/entries" && safe "$relative" && [ -f "$prefix/$relative" ]; then
+                printf '%s\\n' "$entry" >> "$work/files"
+              fi
+              ;;
+          esac
+        done < "$work/receipt"
+        while IFS= read -r entry; do
+          case "$entry" in
+            "f "*) ;;
+            *) continue ;;
+          esac
+          relative=${entry#f }
+          relative=${relative%/}
+          sum=$(checksum "$prefix/$relative") || return 1
+          printf 'f %s %s\\n' "$sum" "$relative" >> "$work/files"
+        done < "$work/entries"
+        # Renamed into place, so that an interruption leaves a complete receipt.
+        {
+          echo "$receipt_header"
+          sort -u "$work/directories"
+          cat "$work/files"
+        } 2>/dev/null > "$prefix/$receipt.new" || return 1
+        chmod 644 "$prefix/$receipt.new" && mv -f "$prefix/$receipt.new" "$prefix/$receipt"
       }
 
       # Creates only the missing directories, because tar would change the mode, time
@@ -208,6 +277,9 @@ module Packager
             echo "$program: installation prefix must not be a symbolic link: $prefix" >&2
             exit 1
           fi
+          load_receipt
+          : > "$work/directories"
+          : > "$work/files"
           entries > "$work/entries"
           : > "$work/conflicts"
           while IFS= read -r entry; do
@@ -215,6 +287,9 @@ module Packager
             relative=${relative%/}
             check_destination "$relative"
             check_conflict "${entry%% *}" "$relative"
+            if [ "${entry%% *}" = d ] && [ ! -d "$prefix/$relative" ]; then
+              printf '%s\\n' "$entry" >> "$work/directories"
+            fi
           done < "$work/entries"
           if [ "$force" = false ] && [ -s "$work/conflicts" ]; then
             {
@@ -235,6 +310,9 @@ module Packager
           if ! extract; then
             echo "$program: the installation in $prefix is incomplete; use --force to repeat it" >&2
             exit 1
+          fi
+          if ! write_receipt; then
+            echo "$program: cannot record the installation in $prefix/$receipt; upgrades will need --force" >&2
           fi
           echo "Installed #{manifest.name} #{manifest.version} to $prefix"
           ;;

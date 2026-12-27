@@ -30,7 +30,7 @@ Upload `install.sh` to the release together with the `.run` files. The release t
 The script downloads the `.run` package of the machine, checks it against the SHA-256 recorded at build time, and installs it to `~/.local`. If the entrypoint lacks shared libraries, it lists them and installs nothing. Options after `sh -s --` go to the `.run` installer:
 
 ```sh
-# Upgrade, replacing existing files
+# Upgrade, also replacing changed files
 curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | sh -s -- --force
 # Install somewhere else
 curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | sh -s -- --prefix /opt/demo
@@ -38,7 +38,7 @@ curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | s
 
 - The repository must be public; downloads from a private one fail with a 404.
 - `formats` must include `run`.
-- A build that leaves out `run` or a declared platform writes no `install.sh`, because the script would miss packages.
+- A build that leaves out `run` or a declared platform writes no `install.sh`, because the script would miss packages. When platforms are built on separate machines, collect the packages in one directory and run [`packager merge`](commands.md#merge-separately-built-packages) there.
 - Packager does not replace an `install.sh` it did not generate; the build fails instead.
 - `install.sh` has no checksum sidecar and is not in the artifact list.
 - Packager 0.8.0 and older reject manifests with `repository`. Packager 0.9.1 and older accept only `OWNER/NAME`.
@@ -57,7 +57,7 @@ The `.run` artifact embeds the complete `tar.gz` payload. It does not need Packa
 
 The configured prefix must be absolute. Installation copies package paths below that prefix. For example, `bin/my-app` becomes `/opt/my-app/bin/my-app` with the example configuration. Use suitable privileges for system directories.
 
-If files already exist at the same paths, the installer lists them and stops without changing anything. `--force` replaces them; installing the same package again or upgrading it needs `--force` too. A directory in the place of a packaged file always stops the installation.
+The installer records its files with their SHA-256 in `share/packager/NAME.receipt` below the prefix. Installing again or upgrading replaces recorded files that are unchanged. If other files exist at the same paths, or recorded ones were edited, the installer lists them and stops without changing anything; `--force` replaces them. Installations by Packager 0.12.0 and older have no receipt, so their first upgrade needs `--force`. Files that a new version no longer contains stay on disk. A directory in the place of a packaged file always stops the installation.
 
 In a prefix that several programs share, such as `/usr/local` or `~/.local`, a `README.md` or `LICENSE` at the package root collides with that of another program. Map such files to `share/doc/NAME/` with `dependencies.files` instead of selecting them in `files`.
 

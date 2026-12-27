@@ -47,7 +47,9 @@ packager run test --revision v1.0.0
 packager run test --jobs 4
 packager run test --clean --status
 packager run test --clean --container IMAGE
+packager run vendor --input tag=v1.2.0
 packager hook install test
+packager hook install --rules
 packager hook uninstall
 packager timer install test --schedule daily
 packager timer list
@@ -90,3 +92,11 @@ packager verify dist/*.tar.gz dist/*.zip dist/*.run
 ```
 
 `--require-checksum` makes a missing sidecar a verification failure for CI and release checks. With several artifacts, every one is checked and all failures are reported.
+
+## Merge separately built packages
+
+```sh
+packager merge dist/*.run
+```
+
+`merge` verifies packages of the current manifest version, together with their sidecars, and writes `SHA256SUMS` next to them. If the manifest has a `repository` and the `run` format, it also writes `install.sh`, which needs the `.run` package of every declared platform. Nothing is rebuilt. All artifacts must be in one directory. `--project` and `--config` select the manifest, `--json` prints the result as JSON.

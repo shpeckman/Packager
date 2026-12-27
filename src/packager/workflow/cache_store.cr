@@ -75,10 +75,11 @@ module Packager
     # Returns the entry for the current contents of the key files.
     #
     # Raises `Error` when the project does not fit the declaration in *cache*.
-    def entry(workflow : String, leg : Matrix::Leg, cache : Workflow::Cache) : Entry
+    def entry(workflow : String, leg : Matrix::Leg, cache : Workflow::Cache, inputs : Hash(String, String) = {} of String => String) : Entry
       cache.directories.each { |directory| reject_committed!(directory) }
       group = digest([FORMAT] + identity + [@manifest, workflow] + leg.to_a.sort.flat_map(&.to_a))[0, 16]
       parts = [group, machine] + container + [cache.directories.size.to_s] + cache.directories
+      parts.concat(["inputs"] + inputs.to_a.sort.flat_map(&.to_a)) unless inputs.empty?
       cache.key.each { |path| parts << path << checksum(path) }
       Entry.new(@project, "#{group}-#{digest(parts)}", cache.directories, @stderr)
     end

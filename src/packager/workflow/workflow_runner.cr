@@ -17,7 +17,8 @@ module Packager
     # value removes an inherited variable. Cancelling *cancellation* stops the
     # running steps. Up to *parallel* jobs run at once; with more than one, the
     # output of each job is written to *stdout* when the job ends. With
-    # *container*, every step runs in a container.
+    # *container*, every step runs in a container. *inputs* are the values given
+    # for the declared inputs of the workflows.
     def initialize(
       @root : String,
       @manifest : Manifest,
@@ -30,6 +31,7 @@ module Packager
       @parallel : Int32 = 1,
       cache : CacheStore? = nil,
       @container : Container? = nil,
+      @inputs : Hash(String, String) = {} of String => String,
     )
       raise Error.new("the number of parallel jobs must be at least 1") if @parallel < 1
       @context = JobRunner::Context.new(@root, @manifest, packager, environment, cancellation, cache: cache)
@@ -43,7 +45,7 @@ module Packager
     # first failure once the others are done, or before any step when a secret
     # is not set, and `Interrupted` when cancelled.
     def run(name : String) : Nil
-      pending = WorkflowPlan.new(@manifest.workflows, name).jobs
+      pending = WorkflowPlan.new(@manifest.workflows, name, @inputs).jobs
       missing = load_secrets(pending)
       raise Error.new("secrets not set in the environment: #{missing.join(", ")}") unless missing.empty?
       # A missing command must not stop the run halfway.
@@ -120,7 +122,7 @@ module Packager
 
     # Writes the steps that `#run` would execute, without running them.
     def preview(name : String) : Nil
-      jobs = WorkflowPlan.new(@manifest.workflows, name).jobs
+      jobs = WorkflowPlan.new(@manifest.workflows, name, @inputs).jobs
       load_secrets(jobs)
       jobs.each do |job|
         job.steps.each_with_index do |step, index|
