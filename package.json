@@ -1,6 +1,6 @@
 {
   "name": "packager-pi",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "Installs the Packager extension of plugin/ in pi from this repository.",
   "license": "MIT",
   "private": true,

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.14.1] - 2026-12-27
+
+### Fixed
+
+- open the panel and stop runs while the agent works
+
 ## [0.14.0] - 2026-12-27
 
 ### Added

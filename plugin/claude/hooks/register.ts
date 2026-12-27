@@ -5,7 +5,7 @@ import { describe, errorOf, folderOf, isManifest, messageOf } from '../../shared
 import { report } from '../../shared/run'
 import { argsFor, type Effect, isPrinting, NEEDS_SHELL, TOOLS } from '../../shared/tools'
 import { cli } from './cli'
-import { registerPanel } from './panel'
+import { registerPanel, toggle } from './panel'
 import { follow, launch, settle, showAgain, start, stop } from './runs'
 import { folder, refresh, showFolder, watch } from './state'
 
@@ -23,7 +23,33 @@ function passOn<E, R>(_$: EngineInterface, e: E, next: { (e: E): R; called: bool
   return next(e)
 }
 
+async function stopRun($: EngineInterface): Promise<string> {
+  return (await stop($)) ? 'Stopping. Packager cleans up first.' : 'Nothing is running.'
+}
+
+/**
+ * Commands that run at once while Claude works. Markdown commands always wait for the turn to end,
+ * and a registered name cannot hold a colon, so these stand beside `/packager:panel` and `/packager:stop`.
+ */
+const IMMEDIATE = [
+  { name: 'packager-panel', description: 'Open or close the Packager panel, also while Claude works' },
+  { name: 'packager-stop', description: 'Stop the active Packager run, also while Claude works' },
+]
+
+async function addCommands($: EngineInterface): Promise<void> {
+  for (const { name, description } of IMMEDIATE) {
+    try {
+      await $.command.register({ name, description, immediate: true })
+    } catch (error) {
+      await $.ui.toast(`packager: /${name} is not available: ${messageOf(error)}`)
+    }
+  }
+}
+
 function registerCommands(on: On): void {
+  on('command.run', { command: 'packager-panel' }, async $ => ({ text: await toggle($) })).catch(passOn)
+  on('command.run', { command: 'packager-stop' }, async $ => ({ text: await stopRun($) })).catch(passOn)
+
   on('command.run', { command: 'packager:help' }, async ($, e, next) => {
     const help = /```text\n([\s\S]*?)\n```/.exec(await $.fs.read(`${$.plugin.root}/claude/commands/help.md`))?.[1]
     return help === undefined ? next(e) : { text: help, isTextDisplayOnly: true }
@@ -33,9 +59,7 @@ function registerCommands(on: On): void {
     e.args.trim() === '' ? { text: describe(await refresh($)) } : next(e),
   ).catch(passOn)
 
-  on('command.run', { command: 'packager:stop' }, async $ => ({
-    text: (await stop($)) ? 'Stopping. Packager cleans up first.' : 'Nothing is running.',
-  })).catch(passOn)
+  on('command.run', { command: 'packager:stop' }, async $ => ({ text: await stopRun($) })).catch(passOn)
 
   for (const name of ['run', 'build', 'ci', 'inspect', 'verify', 'merge'] as const) {
     on('command.run', { command: `packager:${name}` }, async ($, e, next) => {
@@ -51,7 +75,7 @@ function registerCommands(on: On): void {
       const started = await start($, args, cwd)
       return 'problem' in started
         ? { text: started.problem, exitCode: 1 }
-        : { text: `Started packager ${args.join(' ')}. /packager:panel shows the output, /packager:stop ends it.` }
+        : { text: `Started packager ${args.join(' ')}. /packager-panel shows the output, /packager-stop ends it.` }
     }).catch(passOn)
   }
 }
@@ -101,6 +125,7 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     await showFolder($, e.cwd)
+    await addCommands($)
     await settle($).catch(error => $.ui.toast(`packager: ${messageOf(error)}`))
     await addTools($)
     const project = await refresh($)
