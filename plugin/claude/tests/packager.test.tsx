@@ -14,6 +14,15 @@ const WORKFLOWS = [
   { name: 'test', description: 'Run the specs', needs: [], matrix: {}, secrets: [], steps: [{ name: 'specs', run: ['make', 'test'] }] },
 ]
 
+const CONFIG = {
+  path: '/c/config.yml',
+  exists: true,
+  run: { jobs: 1, container: null, status: false },
+  runner: { interval: 60 },
+  init: { formats: ['run'] },
+  pre_commit: [['make', 'format']],
+}
+
 const PANE = {
   plugin: 'packager',
   component: 'Pane',
@@ -48,7 +57,7 @@ const WITH_INPUTS = [
 
 // Answers the engine beneath the plugin. A run gives `pieces`, then waits for a signal.
 function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, isNameTaken = false, pieces = [], workflows = WORKFLOWS }: Setup = {}) {
-  const answers: Record<string, unknown> = { check: MANIFEST, run: workflows, hook: null }
+  const answers: Record<string, unknown> = { check: MANIFEST, run: workflows, hook: null, config: CONFIG }
   const clock = mock.clock(on)
   const ran: string[][] = []
   const opened: string[][] = []
@@ -503,6 +512,22 @@ test('the push hook is installed only after it was confirmed', async ($, on) => 
   expect(installs()).toHaveLength(1)
   expect(reads()).toBeGreaterThan(before)
   expect(opened).toEqual([])
+  await ui.unmount()
+})
+
+test('the pre-commit hook is installed only after it was confirmed', async ($, on) => {
+  const { ran } = engine(on)
+  const installs = () => ran.filter(args => args.join(' ').startsWith('hook install --pre-commit /w'))
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'pre-commit:install' })
+  expect((await ui.find({ key: 'confirm:command' }))?.text).toMatch(/packager hook install --pre-commit/)
+  await ui.press({ key: 'confirm:cancel' })
+  expect(installs()).toHaveLength(0)
+
+  await ui.press({ key: 'pre-commit:install' })
+  await ui.press({ key: 'confirm:run' })
+  expect(installs()).toHaveLength(1)
   await ui.unmount()
 })
 

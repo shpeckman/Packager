@@ -67,6 +67,8 @@ describe("required inputs", () => {
 			timers: [],
 			runners: [],
 			hook: null,
+	preCommit: null,
+	config: "unknown",
 			unset: [],
 			suggestions: [],
 			problem: "",

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import type { Hook, Workflow } from "../../claude/types";
+import type { Hook, PreCommitHook, UserConfig, Workflow } from "../../claude/types";
 import { describe as describeProject, type Host, planOf, readProject, secretsOf } from "../../shared/packager";
 
 const MANIFEST = {
@@ -27,17 +27,33 @@ const WORKFLOWS = [workflow("release", ["test"], ["TOKEN"]), workflow("test", []
 
 const HOOK: Hook = { path: "/w/.git/hooks/pre-push", origin: "packager", workflow: "test", project: "/w" };
 
-type Setup = { hook?: Hook | null | "fails"; workflows?: Workflow[]; unset?: Host["unset"] };
+const CONFIG: UserConfig = {
+	path: "/home/u/.config/packager/config.yml", exists: true,
+	run: { jobs: 4, container: null, status: true }, runner: { interval: 60 },
+	init: { formats: ["run"] }, pre_commit: [["make", "format"]],
+};
 
-function host({ hook = null, workflows = WORKFLOWS, unset = async (names) => [...names] }: Setup = {}): Host {
-	const answers: Record<string, unknown> = { check: MANIFEST, run: workflows, hook };
+/** `failure` is what packager prints when it refuses both the pre-commit and the config command. */
+type Setup = {
+	hook?: Hook | null | "fails"; workflows?: Workflow[]; unset?: Host["unset"];
+	preCommit?: PreCommitHook | null; config?: UserConfig; failure?: string;
+};
+
+function host(setup: Setup = {}): Host {
+	const { hook = null, workflows = WORKFLOWS, preCommit = null, config = CONFIG, failure } = setup;
+	const answers: Record<string, unknown> = { check: MANIFEST, run: workflows, hook, config };
+	const refuse = (stderr: string) => ({ exitCode: 1, stdout: "", stderr });
 	return {
-		unset,
+		unset: setup.unset ?? (async (names) => [...names]),
 		files: async () => [],
-		exec: async ([command = ""]) =>
-			command === "hook" && hook === "fails"
-				? { exitCode: 1, stdout: "", stderr: "packager: unknown hook command: show\n" }
-				: { exitCode: 0, stdout: JSON.stringify(command in answers ? answers[command] : []), stderr: "" },
+		exec: async (args) => {
+			const [command = ""] = args;
+			const isPreCommit = args.includes("--pre-commit");
+			if (failure !== undefined && (isPreCommit || command === "config")) return refuse(failure);
+			if (command === "hook" && !isPreCommit && hook === "fails") return refuse("packager: unknown hook command: show\n");
+			const value = isPreCommit ? preCommit : command in answers ? answers[command] : [];
+			return { exitCode: 0, stdout: JSON.stringify(value), stderr: "" };
+		},
 	};
 }
 
@@ -78,6 +94,39 @@ describe("reading a project", () => {
 		};
 		await readProject(host({ workflows, unset }), "/w");
 		expect(asked).toEqual([]);
+	});
+});
+
+describe("the user configuration and the pre-commit hook", () => {
+	const PRE_COMMIT: PreCommitHook = { path: "/w/.git/hooks/pre-commit", origin: "packager" };
+
+	test("are read as packager reports them", async () => {
+		expect(await readProject(host({ preCommit: PRE_COMMIT }), "/w")).toMatchObject({
+			state: "ready", preCommit: PRE_COMMIT, config: CONFIG, problem: "",
+		});
+	});
+
+	test.each([
+		'packager: unknown command "config"; run `packager --help`\n',
+		"packager: Invalid option: --pre-commit\n",
+	])("a packager without them is no problem of the project %#", async (failure) => {
+		expect(await readProject(host({ failure }), "/w")).toMatchObject({
+			state: "ready", preCommit: "unknown", config: "unknown", problem: "",
+		});
+	});
+
+	test("an invalid file is reported beside a usable project", async () => {
+		const failure = 'packager: invalid configuration /c/packager/config.yml:\n  - /run/jbos: Property "jbos" is not allowed\n';
+		const project = await readProject(host({ failure }), "/w");
+		expect(project).toMatchObject({ state: "ready", config: { problem: expect.stringContaining("/run/jbos") } });
+	});
+
+	test("are described to the agent", async () => {
+		const text = describeProject(await readProject(host({ preCommit: PRE_COMMIT }), "/w"));
+		expect(text).toContain("pre-commit hook: runs your pre_commit commands");
+		expect(text).toContain("jobs 4");
+		expect(text).toContain("clean runs set a commit status");
+		expect(text).toContain("make format");
 	});
 });
 

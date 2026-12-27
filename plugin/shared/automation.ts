@@ -37,6 +37,9 @@ export function installArgs(kind: Installation, input: Input, root: string): Mad
 /** The command that installs the push hook for the push rules of the manifest. */
 export const installRules = (root: string): string[] => ['hook', 'install', '--rules', root]
 
+/** The command that installs or removes the hook for the user's `pre_commit` commands. */
+export const preCommitArgs = (action: 'install' | 'uninstall', root: string): string[] => ['hook', action, '--pre-commit', root]
+
 /** The command that removes the timer or runner of *workflow*, or the push hook. */
 export const uninstallArgs = (kind: Installation, root: string, workflow?: string): string[] =>
   workflow === undefined ? [kind, 'uninstall', root] : [kind, 'uninstall', workflow, root]

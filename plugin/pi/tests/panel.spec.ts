@@ -45,6 +45,8 @@ const PROJECT: Project = {
 	timers: [],
 	runners: [],
 	hook: null,
+	preCommit: null,
+	config: "unknown",
 	unset: [], suggestions: [],
 	problem: "",
 };
@@ -322,6 +324,29 @@ describe("automation rows", () => {
 		expect(offers({ timers: [{ ...TIMER, changed: true }], runners: [{ ...RUNNER, changed: true }] })).toBe(0);
 		expect(offers({ hook: { ...HOOK, origin: "changed" } })).toBe(0);
 		expect(offers({ hook: { ...HOOK, origin: "foreign", workflow: null, project: null } })).toBe(0);
+	});
+
+	const CONFIG = {
+		path: "/c/config.yml", exists: true, run: { jobs: 4, container: null, status: false },
+		runner: { interval: 60 }, init: { formats: ["run"] }, pre_commit: [["make", "format"]],
+	};
+	const shown = (change: object) => open({ ...PROJECT, ...change } as Project).panel.render(WIDTH).join("\n");
+
+	test("a pre-commit hook is offered only when there are commands to run", () => {
+		expect(shown({ config: CONFIG })).toContain("install pre-commit hook");
+		expect(shown({ config: { ...CONFIG, pre_commit: [] } })).not.toContain("install pre-commit hook");
+	});
+
+	test("only packager's own pre-commit hook can be removed", () => {
+		const preCommit = { path: "/work/app/.git/hooks/pre-commit", origin: "packager" };
+		expect(offers({ config: CONFIG, preCommit })).toBe(1);
+		expect(offers({ config: CONFIG, preCommit: { ...preCommit, origin: "foreign" } })).toBe(0);
+		expect(offers({ config: CONFIG, preCommit: { ...preCommit, origin: "changed" } })).toBe(0);
+	});
+
+	test("the user configuration shows its values or its problem", () => {
+		expect(shown({ config: CONFIG })).toContain("jobs 4");
+		expect(shown({ config: { problem: "/run/jbos is not allowed" } })).toContain("/run/jbos");
 	});
 
 	test("an unreadable hook offers neither install nor removal", () => {

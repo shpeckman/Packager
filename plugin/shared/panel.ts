@@ -2,9 +2,9 @@
 // the action of the one that is pressed.
 
 import type { PanelView, Project, Run, Runner, Suggestion, Timer } from '../claude/types'
-import { installRules, uninstallArgs } from './automation'
+import { installRules, preCommitArgs, uninstallArgs } from './automation'
 import { type Failure, runnerFailure, timerFailure } from './failures'
-import { describeHook, folderOf, requiredInputs } from './packager'
+import { describeConfig, describeHook, describePreCommit, folderOf, requiredInputs } from './packager'
 import { artifactRows, buildRows, confirmRows, outputRows, pageOf, pastRunRows, workflowRows } from './pages'
 import { endedRows, runSpans, section, span } from './rows'
 import type { Action, Row } from './rows'
@@ -114,6 +114,24 @@ function suggestionRow(suggestion: Suggestion): Row {
   }
 }
 
+// Without commands the hook would do nothing, so it is offered only when there are some.
+function preCommitRows({ preCommit: hook, config }: Ready, root: string): Row[] {
+  if (hook === 'unknown') return []
+  if (hook === null) {
+    if (config === 'unknown' || 'problem' in config || config.pre_commit.length === 0) return []
+    return [askRow('pre-commit:install', 'install pre-commit hook for your commands', preCommitArgs('install', root))]
+  }
+  const row: Row = { key: 'pre-commit', spans: [span(describePreCommit(hook), hook.origin === 'packager' ? 'text' : 'warning')] }
+  if (hook.origin !== 'packager') return [row]
+  return [row, askRow('pre-commit:uninstall', 'uninstall pre-commit hook', preCommitArgs('uninstall', root))]
+}
+
+function configRows(config: Ready['config']): Row[] {
+  if (config === 'unknown') return []
+  if ('problem' in config) return [{ key: 'config:problem', spans: [span(config.problem, 'warning')] }]
+  return describeConfig(config).map((setting, index) => ({ key: `config:${index}`, spans: [span(setting, 'text')] }))
+}
+
 function hookRows(hook: Ready['hook'], root: string): Row[] {
   if (hook === 'unknown') return []
   if (hook === null) return [askRow('hook:install', 'install push hook for the push rules', installRules(root))]
@@ -148,6 +166,8 @@ function homeRows(project: Project, run: Run | null, history: readonly Run[], lo
       ...section('Timers', project.timers.flatMap(timer => [timerRow(timer), ...repairRows(`timer:${timer.unit}`, timerFailure(timer)), ...uninstall('timer', timer)])),
       ...section('Runners', project.runners.flatMap(runner => [...runnerRows(runner), ...uninstall('runner', runner)])),
       ...section('Push hook', hookRows(project.hook, folderOf(project.manifest.path))),
+      ...section('Pre-commit hook', preCommitRows(project, folderOf(project.manifest.path))),
+      ...section('User configuration', configRows(project.config)),
     )
     if (project.problem !== '') {
       rows.push(...section('Not listed', [{ key: 'unlisted', spans: [span(`timers or runners: ${project.problem}`, 'warning')] }]))

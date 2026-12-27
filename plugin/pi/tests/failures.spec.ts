@@ -35,6 +35,8 @@ const project = (timers: Timer[], runners: Runner[] = [], problem = ""): Ready =
 	timers,
 	runners,
 	hook: null,
+	preCommit: null,
+	config: "unknown",
 	unset: [], suggestions: [],
 	problem,
 });

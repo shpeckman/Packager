@@ -112,6 +112,11 @@ async function start(check: Answer = answer({ ...MANIFEST, path: `${folder}/pack
 			if (args[0] === "timer") return answer(state.timers);
 			if (args[0] === "check") return state.check;
 			if (args[0] === "hook" && args[1] === "show") return answer(null);
+			if (args[0] === "config")
+				return answer({
+					path: "/c/config.yml", exists: false, run: { jobs: 1, container: null, status: false },
+					runner: { interval: 60 }, init: { formats: ["run"] }, pre_commit: [],
+				});
 			return answer([]);
 		},
 		registerTool: (tool: any) => void (tools[tool.name] = tool),
