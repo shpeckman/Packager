@@ -23,9 +23,11 @@ const TONES: Record<Tone, { color?: ThemeKey; bold?: true; dimColor?: true }> = 
   error: { color: 'error' },
 }
 
-function submit($: EngineInterface, text: string, title: string): void {
+const pressedFix = (title: string) => `The user pressed "fix" on the failed ${title}`
+
+function submit($: EngineInterface, text: string, consent: string): void {
   // Not awaited: it resolves only once the session is idle.
-  void $.prompt.submit({ text, consent: `The user pressed "fix" on the failed ${title}` }).catch(() => {})
+  void $.prompt.submit({ text, consent }).catch(() => {})
 }
 
 async function act($: EngineInterface, event: PanelEvent): Promise<void> {
@@ -49,11 +51,14 @@ async function act($: EngineInterface, event: PanelEvent): Promise<void> {
       return
     case 'fix': {
       const run = [await shownRun($), ...(await shownHistory($))].find(each => each?.id === effect.id)
-      if (run) submit($, fixPrompt(run), run.title)
+      if (run) submit($, fixPrompt(run), pressedFix(run.title))
       return
     }
     case 'repair':
-      submit($, await failurePrompt(effect.failure, command => execute($, command)), effect.failure.title)
+      submit($, await failurePrompt(effect.failure, command => execute($, command)), pressedFix(effect.failure.title))
+      return
+    case 'prompt':
+      submit($, effect.text, `The user pressed "${effect.title}"`)
   }
 }
 

@@ -1,6 +1,6 @@
 // The building blocks of the panel: rows of toned text, and what a row can do.
 
-import type { Run, RunStatus } from '../claude/types'
+import type { Run, RunStatus, Suggestion } from '../claude/types'
 import type { Failure } from './failures'
 import { duration } from './run'
 
@@ -35,6 +35,7 @@ export type Action =
   | { kind: 'confirm' }
   | { kind: 'fix'; id: number }
   | { kind: 'repair'; failure: Failure }
+  | { kind: 'suggest'; suggestion: Suggestion }
   | { kind: 'show-run'; id: number }
   | { kind: 'again'; args: string[]; cwd: string }
 

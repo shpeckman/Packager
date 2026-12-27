@@ -68,6 +68,7 @@ describe("required inputs", () => {
 			runners: [],
 			hook: null,
 			unset: [],
+			suggestions: [],
 			problem: "",
 		});
 		expect(text).toContain("input x (required)");

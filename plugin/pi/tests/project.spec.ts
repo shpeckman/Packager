@@ -33,6 +33,7 @@ function host({ hook = null, workflows = WORKFLOWS, unset = async (names) => [..
 	const answers: Record<string, unknown> = { check: MANIFEST, run: workflows, hook };
 	return {
 		unset,
+		files: async () => [],
 		exec: async ([command = ""]) =>
 			command === "hook" && hook === "fails"
 				? { exitCode: 1, stdout: "", stderr: "packager: unknown hook command: show\n" }

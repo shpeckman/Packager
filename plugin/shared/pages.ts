@@ -7,6 +7,7 @@ import { installArgs, isAutomation, type Installation } from './automation'
 import { folderOf, planOf, requiredInputs, secretsOf } from './packager'
 import { endedRows, runSpans, section, span } from './rows'
 import type { Action, Choice, FieldRef, Row, RunOption } from './rows'
+import { suggestionPrompt, suggestionTitle } from './suggestions'
 import { argsFor, TOOLS, type ToolSpec } from './tools'
 
 const [RUN, BUILD, INSPECT, VERIFY, MERGE] = ['run', 'build', 'inspect', 'verify', 'merge'].map(
@@ -27,6 +28,7 @@ export type PanelEffect =
   | { kind: 'stop' }
   | { kind: 'fix'; id: number }
   | { kind: 'repair'; failure: Failure }
+  | { kind: 'prompt'; text: string; title: string }
 
 /** An action of the user, or the result of a `print` effect. */
 export type PanelEvent =
@@ -443,5 +445,15 @@ export function reduce(view: PanelView, event: PanelEvent, project: Project): { 
       return { view, effect: { kind: 'fix', id: event.id } }
     case 'repair':
       return { view, effect: { kind: 'repair', failure: event.failure } }
+    case 'suggest':
+      if (project.state !== 'ready') return { view }
+      return {
+        view,
+        effect: {
+          kind: 'prompt',
+          text: suggestionPrompt(event.suggestion, project.manifest.path),
+          title: suggestionTitle(event.suggestion),
+        },
+      }
   }
 }

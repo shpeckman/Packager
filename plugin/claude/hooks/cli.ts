@@ -26,5 +26,6 @@ export function host($: EngineInterface): Host {
       const { stdout } = await $.process.run(['sh', '-c', UNSET, 'sh', ...names], {})
       return stdout.split('\n').filter(name => name !== '')
     },
+    files: async folder => (await $.fs.list(folder)).map(entry => entry.name),
   }
 }

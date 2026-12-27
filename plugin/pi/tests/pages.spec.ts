@@ -21,7 +21,7 @@ const PROJECT = {
 		workflow("publish", { inputs: { channel: { description: "Where to", default: null } }, secrets: ["TOKEN"] }),
 		workflow("ship", { needs: ["publish"], inputs: { note: { description: null, default: "none" } }, matrix: { arch: ["x64", "arm64"] } }),
 	],
-	unset: ["TOKEN"],
+	unset: ["TOKEN"], suggestions: [],
 } as unknown as Ready;
 
 const HOME: PanelView = { cwd: "/w", clean: false, page: { kind: "home" } };

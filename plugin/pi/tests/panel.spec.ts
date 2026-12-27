@@ -45,7 +45,7 @@ const PROJECT: Project = {
 	timers: [],
 	runners: [],
 	hook: null,
-	unset: [],
+	unset: [], suggestions: [],
 	problem: "",
 };
 

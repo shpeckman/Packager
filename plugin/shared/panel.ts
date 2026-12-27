@@ -1,7 +1,7 @@
 // What the panel shows, as rows of toned text. Both hosts only draw the rows and carry out
 // the action of the one that is pressed.
 
-import type { PanelView, Project, Run, Runner, Timer } from '../claude/types'
+import type { PanelView, Project, Run, Runner, Suggestion, Timer } from '../claude/types'
 import { installRules, uninstallArgs } from './automation'
 import { type Failure, runnerFailure, timerFailure } from './failures'
 import { describeHook, folderOf, requiredInputs } from './packager'
@@ -9,6 +9,7 @@ import { artifactRows, buildRows, confirmRows, outputRows, pageOf, pastRunRows, 
 import { endedRows, runSpans, section, span } from './rows'
 import type { Action, Row } from './rows'
 import { isActive } from './run'
+import { suggestionTitle } from './suggestions'
 
 export type { PanelView } from '../claude/types'
 export { reduce } from './pages'
@@ -105,6 +106,14 @@ function askRow(key: string, title: string, args: string[]): Row {
   return { key, spans: [span(`  ${title}`, 'accent')], action: { kind: 'ask', title, args } }
 }
 
+function suggestionRow(suggestion: Suggestion): Row {
+  return {
+    key: `suggest:${suggestion.kind}`,
+    spans: [span(`  ${suggestionTitle(suggestion)}`, 'accent'), span(`  ${suggestion.command}`, 'dim')],
+    action: { kind: 'suggest', suggestion },
+  }
+}
+
 function hookRows(hook: Ready['hook'], root: string): Row[] {
   if (hook === 'unknown') return []
   if (hook === null) return [askRow('hook:install', 'install push hook for the push rules', installRules(root))]
@@ -131,6 +140,7 @@ function homeRows(project: Project, run: Run | null, history: readonly Run[], lo
     })
     rows.push(
       ...section('Workflows', workflows),
+    ...section('Suggestions', project.suggestions.map(suggestionRow)),
       ...section('Packages', [
         { key: 'build', spans: [span('build'), span('      choose formats, platforms and checks', 'dim')], action: { kind: 'open-build' } },
         { key: 'artifacts', spans: [span('artifacts'), span('  inspect, verify or merge built packages', 'dim')], action: { kind: 'open-artifacts' } },

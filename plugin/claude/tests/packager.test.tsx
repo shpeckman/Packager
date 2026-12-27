@@ -419,7 +419,7 @@ test('the artifacts page lists the output folder and verifies the chosen artifac
   await $.command.run(typed('panel'))
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'artifacts' })
-  expect(listed).toEqual(['/w/dist'])
+  expect(listed.at(-1)).toBe('/w/dist')
   expect(await ui.find({ key: 'artifacts:file:demo-1.2.3.zip' })).toBeDefined()
   expect(await ui.find({ key: 'artifacts:file:demo-1.2.3.run.sha256' })).toBeUndefined()
 
@@ -509,5 +509,22 @@ test('a failed timer run is reported once and its log goes to the agent', async 
   expect(ran.some(args => args.includes('--unit=packager-demo-test.service'))).toBe(true)
   expect(prompts).toHaveLength(1)
   expect(prompts[0]).toMatch(/the cause/)
+  await ui.unmount()
+})
+
+test('a suggested workflow is handed to the agent', async ($, on) => {
+  const { opened } = engine(on)
+  const prompts: string[] = []
+  on('prompt.submit', (_, e) => {
+    prompts.push(e.text)
+    return { text: e.text }
+  })
+  on('fs.list', () => ({ value: [{ name: 'Cargo.toml', kind: 'file', size: 1, mtimeMs: 0 }] }) as never)
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'suggest:format' })
+  expect(prompts).toHaveLength(1)
+  expect(prompts[0]).toMatch(/cargo fmt --check/)
+  expect(opened).toEqual([])
   await ui.unmount()
 })

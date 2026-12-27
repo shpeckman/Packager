@@ -35,7 +35,7 @@ const project = (timers: Timer[], runners: Runner[] = [], problem = ""): Ready =
 	timers,
 	runners,
 	hook: null,
-	unset: [],
+	unset: [], suggestions: [],
 	problem,
 });
 const failedOn = (branch: string, finished: string): Runner => ({

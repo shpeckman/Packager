@@ -401,6 +401,19 @@ describe("tools", () => {
 		await until(() => reads() > before);
 		expect(pi.executed).toContainEqual(command);
 	});
+
+	test("hands a suggested workflow to the agent", async () => {
+		writeFileSync(join(folder, "go.mod"), "");
+		const pi = await start();
+		await pi.shortcuts["alt+k"].handler(pi.ctx);
+		await until(() => pi.panels.length === 1);
+		const row = () => pi.panels[0].render(120).findIndex((line: string) => line.includes("go test"));
+		await until(() => row() > -1);
+		pi.panels[0].handleMouse({ type: "click", button: "left", x: 3, y: row() });
+		await until(() => pi.prompts.length === 1);
+		expect(pi.prompts[0]).toContain("go test ./...");
+		expect(pi.prompts[0]).toContain(join(folder, "packager.json"));
+	});
 });
 
 describe("timer runs", () => {

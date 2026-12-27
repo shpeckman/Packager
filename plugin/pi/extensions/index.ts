@@ -9,7 +9,7 @@ import { Box, Text, type OverlayHandle } from "@earendil-works/pi-tui";
 import { type Failure, failureNotice, failurePrompt, hasAutomation, newFailures, WATCH_INTERVAL } from "../../shared/failures";
 import { reduce, type PanelEvent } from "../../shared/pages";
 import type { PanelView } from "../../shared/panel";
-import { BINARY, describe, errorOf, folderOf, isManifest, messageOf, readProject, type Output, type Project } from "../../shared/packager";
+import { BINARY, describe, errorOf, folderOf, isManifest, messageOf, readProject, type Host, type Output, type Project } from "../../shared/packager";
 import { fixPrompt, isActive, lastLine, remember, report, summary, type Run } from "../../shared/run";
 import { argsFor, isPrinting, NEEDS_SHELL, TOOLS, type ToolSpec } from "../../shared/tools";
 import { PackagerPanel, SHORTCUT } from "./panel";
@@ -84,7 +84,12 @@ export default function packager(pi: ExtensionAPI): void {
 	async function refresh(): Promise<void> {
 		const { cwd } = view;
 		const turn = ++reads;
-		const next = await readProject({ exec: (args) => read(args, cwd), unset: async (names) => names.filter((name) => !process.env[name]) }, cwd);
+		const host: Host = {
+			exec: (args) => read(args, cwd),
+			unset: async (names) => names.filter((name) => !process.env[name]),
+			files: async (folder) => filesIn(folder),
+		};
+		const next = await readProject(host, cwd);
 		if (turn !== reads || ended.signal.aborted) return;
 		const failures = newFailures(project, next);
 		project = next;
@@ -105,6 +110,9 @@ export default function packager(pi: ExtensionAPI): void {
 			focus(false);
 		} else if (effect?.kind === "repair") {
 			void repair(effect.failure);
+			focus(false);
+		} else if (effect?.kind === "prompt") {
+			pi.sendUserMessage(effect.text, { deliverAs: "followUp" });
 			focus(false);
 		} else if (effect?.kind === "run") {
 			const started = runs.launch(effect.args, effect.cwd ?? view.cwd);

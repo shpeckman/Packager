@@ -2,6 +2,7 @@
 // process; the data types live in the Claude mod's state contract, which may import nothing.
 
 import type { Hook, Manifest, Project, Runner, Timer, Workflow } from '../claude/types'
+import { suggest } from './suggestions'
 
 export type { Hook, Manifest, Project, Runner, Timer, Workflow } from '../claude/types'
 
@@ -17,6 +18,8 @@ export type Host = {
   exec: Exec
   /** Returns those of *names* that are unset or empty in the environment. Values never leave the host. */
   unset: (names: readonly string[]) => Promise<string[]>
+  /** The names of the files in the folder. */
+  files: (folder: string) => Promise<string[]>
 }
 
 const INSTALL = 'curl -fsSL https://raw.githubusercontent.com/shpeckman/Packager/main/install.sh | sh'
@@ -89,6 +92,7 @@ export async function readProject(host: Host, folder: string): Promise<Project> 
       // A packager without `hook show` fails here, which is no problem of the project.
       hook: hook.status === 'fulfilled' ? hook.value : 'unknown',
       unset: await unsetSecrets(host, workflows.value),
+      suggestions: suggest(workflows.value, await host.files(root).catch(() => [])),
       problem: failed === undefined ? '' : messageOf((failed as PromiseRejectedResult).reason),
     }
   } catch (error) {

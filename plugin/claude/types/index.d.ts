@@ -67,6 +67,7 @@ export type Hook = {
  * `broken` that the manifest is invalid. `problem` in `ready` tells why timers or runners
  * could not be listed, and is empty otherwise. `hook` is null without a push hook and `unknown`
  * when it could not be read. `unset` names the secrets that the session's environment lacks.
+ * `suggestions` are workflows the manifest could get.
  */
 export type Project =
   | { state: 'none' }
@@ -80,8 +81,12 @@ export type Project =
       runners: Runner[]
       hook: Hook | 'unknown' | null
       unset: string[]
+      suggestions: Suggestion[]
       problem: string
     }
+
+/** A workflow the project lacks: *file* shows its toolchain and *command* is the usual command. */
+export type Suggestion = { kind: 'tests' | 'format'; file: string; command: string }
 
 export type RunStatus = 'running' | 'stopping' | 'passed' | 'failed' | 'stopped'
 
