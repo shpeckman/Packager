@@ -17,6 +17,8 @@ export type Workflow = {
   description: string
   needs: string[]
   matrix: Record<string, string[]>
+  /** By name. An input whose default is null must be given. */
+  inputs: Record<string, { description: string | null; default: string | null }>
   secrets: string[]
   steps: WorkflowStep[]
 }

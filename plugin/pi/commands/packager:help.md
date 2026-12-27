@@ -15,6 +15,7 @@ PROJECT
 RUNS (one at a time, output in the panel)
   /packager:run              list the workflows
   /packager:run NAME         run a workflow; --clean uses a checkout of the last commit
+                             --input NAME=VALUE sets a workflow input
   /packager:build            build all formats
   /packager:ci               build and verify
   /packager:stop             stop the active run

@@ -1,0 +1,74 @@
+import { describe, expect, test } from "bun:test";
+
+import type { Workflow } from "../../claude/types";
+import { describe as describeProject, requiredInputs } from "../../shared/packager";
+import { argsFor, TOOLS } from "../../shared/tools";
+
+const call = (name: string, input: Record<string, unknown>) =>
+	argsFor(TOOLS.find((tool) => tool.name === name)!, input, "/w");
+
+const workflow = (name: string, needs: string[], inputs: Workflow["inputs"] = {}): Workflow => ({
+	name,
+	description: "",
+	needs,
+	inputs,
+	matrix: {},
+	secrets: [],
+	steps: [],
+});
+
+describe("tool arguments", () => {
+	test("inputs keep empty values, dashes and equals signs", () => {
+		expect(call("run", { workflow: "test", inputs: { a: "", b: "-1", c: "x=y" }, clean: true })).toEqual({
+			args: ["run", "test", "/w", "--input", "a=", "--input", "b=-1", "--input", "c=x=y", "--clean"],
+		});
+	});
+
+	test.each([
+		[{ "a=b": "1" }, '"a=b" is not an input name'],
+		[{ "": "1" }, '"" is not an input name'],
+		[{ a: 1 }, "input a must be a string"],
+		[["a=1"], "inputs must be an object of strings"],
+	])("inputs %p are refused", (inputs, problem) => {
+		expect(call("run", { workflow: "test", inputs })).toEqual({ problem });
+	});
+
+	test("merge takes the project as an option", () => {
+		expect(call("merge", { artifacts: ["a.zip"], project: "app", config: "p.yml" })).toEqual({
+			args: ["merge", "a.zip", "--project", "app", "--config", "p.yml", "--json"],
+		});
+	});
+
+	test("merge needs artifacts and refuses options among them", () => {
+		expect(call("merge", {})).toEqual({ problem: "artifacts must name at least one file" });
+		expect(call("merge", { artifacts: [] })).toEqual({ problem: "artifacts must name at least one file" });
+		expect(call("merge", { artifacts: ["--json"] })).toHaveProperty("problem");
+	});
+});
+
+describe("required inputs", () => {
+	const value = { description: null, default: null };
+	const optional = { description: null, default: "" };
+
+	test("include those of needed workflows once, also in a cycle", () => {
+		const all = [
+			workflow("a", ["b", "gone"], { x: value, o: optional }),
+			workflow("b", ["c"], { x: value }),
+			workflow("c", ["a"], { y: value }),
+		];
+		expect(requiredInputs(all[0]!, all).sort()).toEqual(["x", "y"]);
+	});
+
+	test("are named in the project description", () => {
+		const text = describeProject({
+			state: "ready",
+			manifest: { path: "/w/packager.json", name: "app", version: "1", description: "", formats: [], platforms: [], repository: null },
+			workflows: [workflow("a", [], { x: value, o: { description: "Greeting", default: "hi" } })],
+			timers: [],
+			runners: [],
+			problem: "",
+		});
+		expect(text).toContain("input x (required)");
+		expect(text).toContain('input o: Greeting (default "hi")');
+	});
+});

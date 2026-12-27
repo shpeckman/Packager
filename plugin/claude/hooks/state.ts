@@ -13,7 +13,7 @@ export const PANE = 'packager'
 const NO_PROJECT: Project = { state: 'none' }
 const NO_VIEW: PanelView = { cwd: '', clean: false }
 
-const PROJECT = atom({ plugin: 'packager', key: 'project' } as const, NO_PROJECT, { shape: 'project-1' })
+const PROJECT = atom({ plugin: 'packager', key: 'project' } as const, NO_PROJECT, { shape: 'project-2' })
 const RUN = atom({ plugin: 'packager', key: 'run' } as const, null as Run | null, { shape: 'run-1' })
 const VIEW = atom({ plugin: 'packager', key: 'view' } as const, NO_VIEW, { shape: 'view-1' })
 

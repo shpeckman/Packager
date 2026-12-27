@@ -2,6 +2,7 @@
 // the action of the one that is pressed.
 
 import type { PanelView, Project, Run, Runner, Timer } from '../claude/types'
+import { requiredInputs } from './packager'
 import { duration, isActive } from './run'
 
 export type { PanelView } from '../claude/types'
@@ -127,7 +128,8 @@ function section(title: string, rows: readonly Row[]): Row[] {
 
 /**
  * The rows of the panel, top to bottom. While a run is active, nothing else can be started,
- * so the rows that start one carry no action. *logRows* limits the output lines shown.
+ * so the rows that start one carry no action. Neither does a workflow with an input that must
+ * be given; the row below it shows the command to type. *logRows* limits the output lines shown.
  */
 export function panelRows(project: Project, run: Run | null, view: PanelView, logRows: number): Row[] {
   const rows = header(project)
@@ -135,15 +137,24 @@ export function panelRows(project: Project, run: Run | null, view: PanelView, lo
   if (project.state === 'ready') {
     const start = (action: Action) => (isBusy ? {} : { action })
     const width = Math.max(5, ...project.workflows.map(workflow => workflow.name.length))
-    const workflows: Row[] = project.workflows.map(workflow => ({
-      key: `workflow:${workflow.name}`,
-      spans: [
-        span(workflow.name.padEnd(width), isBusy ? 'dim' : 'text'),
-        span(workflow.description && `  ${workflow.description}`, 'dim'),
-        span(workflow.needs.length > 0 ? `  needs ${workflow.needs.join(', ')}` : '', 'dim'),
-      ],
-      ...start({ kind: 'run', workflow: workflow.name }),
-    }))
+    const workflows: Row[] = project.workflows.flatMap(workflow => {
+      const missing = requiredInputs(workflow, project.workflows)
+      const optional = Object.keys(workflow.inputs).filter(name => !missing.includes(name))
+      const isBlocked = missing.length > 0
+      const row: Row = {
+        key: `workflow:${workflow.name}`,
+        spans: [
+          span(workflow.name.padEnd(width), isBusy || isBlocked ? 'dim' : 'text'),
+          span(workflow.description && `  ${workflow.description}`, 'dim'),
+          span(workflow.needs.length > 0 ? `  needs ${workflow.needs.join(', ')}` : '', 'dim'),
+          span(optional.length > 0 ? `  takes ${optional.join(', ')}` : '', 'dim'),
+        ],
+        ...(isBlocked ? {} : start({ kind: 'run', workflow: workflow.name })),
+      }
+      if (!isBlocked) return [row]
+      const given = [...missing.map(name => ` --input ${name}=…`), ...(view.clean ? [' --clean'] : [])].join('')
+      return [row, { key: `inputs:${workflow.name}`, spans: [span(`  /packager:run ${workflow.name}${given}`, 'accent')] }]
+    })
     if (workflows.length > 0) {
       workflows.push({
         key: 'clean',

@@ -278,7 +278,7 @@ describe("tools", () => {
 			"packager_verify",
 			"packager_workflows",
 		]);
-		expect(Object.keys(tools).sort()).toContain("packager_build");
+		expect(Object.keys(tools)).toEqual(expect.arrayContaining(["packager_build", "packager_merge", "packager_run"]));
 		expect(Object.values(tools).every((tool) => tool.promptSnippet !== "")).toBe(true);
 	});
 
@@ -299,6 +299,15 @@ describe("tools", () => {
 
 		expect(result.isError).toBe(true);
 		expect(result.content[0].text).toContain("must not start with a dash");
+		expect(pi.statuses.filter(Boolean)).toEqual([]);
+	});
+
+	test("merge passes the artifacts and starts no run", async () => {
+		const pi = await start();
+		const result = await pi.call("packager_merge", { artifacts: ["a.zip", "b.zip"] });
+
+		expect(result.isError ?? false).toBe(false);
+		expect(pi.executed).toContainEqual(["merge", "a.zip", "b.zip", "--project", folder, "--json"]);
 		expect(pi.statuses.filter(Boolean)).toEqual([]);
 	});
 

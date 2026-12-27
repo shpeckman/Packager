@@ -2,7 +2,7 @@ import type { EngineInterface, On, Register } from 'claude-code'
 
 import { describe, errorOf, folderOf, isManifest, messageOf } from '../../shared/packager'
 import { report } from '../../shared/run'
-import { argsFor, TOOLS } from '../../shared/tools'
+import { argsFor, type Effect, TOOLS } from '../../shared/tools'
 import { cli } from './cli'
 import { registerPanel } from './panel'
 import { follow, launch, settle, showAgain, start, stop } from './runs'
@@ -12,6 +12,12 @@ import { folder, refresh, showFolder } from './state'
 const OWN_TOOL = /^mcp__packager__(.+)$/
 // Options with which a command only prints, so its output is the answer.
 const PRINTING = new Set(['--list', '--dry-run', '--help', '-h', '--json'])
+// What the engine is told about a tool, by its effect.
+const EFFECTS = {
+  reads: { isReadOnly: true, isConcurrencySafe: true },
+  writes: {},
+  runs: { runsCode: true },
+} as const satisfies Record<Effect, object>
 
 // A failing hook must not take the command, prompt or tool call down with it.
 function passOn<E, R>(_$: EngineInterface, e: E, next: { (e: E): R; called: boolean }): R {
@@ -60,7 +66,7 @@ function registerTools(on: On): void {
     const cwd = await folder($)
     const made = argsFor(tool, e as unknown as Record<string, unknown>, cwd)
     if ('problem' in made) return { deny: made.problem }
-    if (!tool.isRun) {
+    if (tool.effect !== 'runs') {
       const output = await cli($, made.args, cwd)
       return output.exitCode === 0 ? { result: output.stdout.trimEnd() } : { deny: errorOf(output) }
     }
@@ -79,7 +85,7 @@ async function addTools($: EngineInterface): Promise<void> {
       description: tool.description,
       inputSchema: tool.schema,
       searchHint: `packager ${tool.title.toLowerCase()}`,
-      ...(tool.isRun ? { runsCode: true as const } : { isReadOnly: true as const, isConcurrencySafe: true as const }),
+      ...EFFECTS[tool.effect],
     })
   }
 }

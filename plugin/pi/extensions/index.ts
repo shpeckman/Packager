@@ -216,7 +216,7 @@ export default function packager(pi: ExtensionAPI): void {
 			promptSnippet: tool.description.split(". ", 1)[0] ?? tool.title,
 			// Plain JSON Schema, which is what pi's schema type stands for.
 			parameters: tool.schema as never,
-			annotations: { readOnlyHint: !tool.isRun },
+			annotations: { readOnlyHint: tool.effect === "reads" },
 			renderCall(params, theme) {
 				const made = argsFor(tool, params as Record<string, unknown>, ".");
 				const text = "args" in made ? `${NAME} ${made.args.join(" ")}` : `${NAME} ${tool.name}`;
@@ -225,7 +225,7 @@ export default function packager(pi: ExtensionAPI): void {
 			async execute(_id, params, signal, onUpdate, ctx) {
 				const made = argsFor(tool, params as Record<string, unknown>, ctx.cwd);
 				if ("problem" in made) return answer(made.problem, true);
-				if (tool.isRun) {
+				if (tool.effect === "runs") {
 					return runTool(made.args, ctx.cwd, signal, (run) => onUpdate?.(answer(`${summary(run)}\n${lastLine(run)}`)));
 				}
 				try {

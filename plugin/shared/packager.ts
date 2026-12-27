@@ -66,7 +66,8 @@ export async function readProject(exec: Exec, folder: string): Promise<Project> 
     return {
       state: 'ready',
       manifest,
-      workflows: workflows.value,
+      // A packager before 0.13.0 lists no inputs.
+      workflows: workflows.value.map(workflow => ({ ...workflow, inputs: workflow.inputs ?? {} })),
       timers: timers.status === 'fulfilled' ? timers.value.filter(timer => timer.project === root) : [],
       runners: runners.status === 'fulfilled' ? runners.value.filter(runner => runner.project === root) : [],
       problem: failed === undefined ? '' : messageOf((failed as PromiseRejectedResult).reason),
@@ -78,6 +79,22 @@ export async function readProject(exec: Exec, folder: string): Promise<Project> 
 
 export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** The names of the inputs without a default that *workflow* and those it needs declare. */
+export function requiredInputs(workflow: Workflow, workflows: readonly Workflow[]): string[] {
+  const plan = new Set([workflow])
+  // A set visits what is added while it is walked, and each workflow once.
+  for (const { needs } of plan) {
+    for (const other of workflows) if (needs.includes(other.name)) plan.add(other)
+  }
+  const names = [...plan].flatMap(({ inputs }) => Object.keys(inputs).filter(name => inputs[name]?.default === null))
+  return [...new Set(names)]
+}
+
+function inputLine(name: string, input: Workflow['inputs'][string]): string {
+  const about = input.description ? `: ${input.description}` : ''
+  return `  input ${name}${about} (${input.default === null ? 'required' : `default "${input.default}"`})`
 }
 
 /** The project as plain text, for hosts without a panel and for the model. */
@@ -95,6 +112,7 @@ export function describe(project: Project): string {
       if (manifest.platforms.length > 0) lines.push(`platforms: ${manifest.platforms.join(', ')}`)
       for (const workflow of workflows) {
         lines.push(`workflow ${workflow.name}${workflow.description && `: ${workflow.description}`}`)
+        for (const [name, input] of Object.entries(workflow.inputs)) lines.push(inputLine(name, input))
       }
       for (const timer of timers) lines.push(`timer ${timer.workflow}: ${timer.schedule}, last run ${timer.last_run}`)
       for (const runner of runners) {

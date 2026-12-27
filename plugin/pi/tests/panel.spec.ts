@@ -38,8 +38,8 @@ const PROJECT: Project = {
 		repository: null,
 	},
 	workflows: [
-		{ name: "test", description: "Run the specs", needs: [], matrix: {}, secrets: [], steps: [] },
-		{ name: "release", description: "", needs: ["test"], matrix: {}, secrets: [], steps: [] },
+		{ name: "test", description: "Run the specs", needs: [], inputs: {}, matrix: {}, secrets: [], steps: [] },
+		{ name: "release", description: "", needs: ["test"], inputs: {}, matrix: {}, secrets: [], steps: [] },
 	],
 	timers: [],
 	runners: [],
@@ -114,6 +114,34 @@ describe("panel", () => {
 
 		expect(result).toEqual({ handled: true, focus: true } as any);
 		expect(acted).toEqual([{ kind: "run", workflow: "release" }]);
+	});
+
+	test("a workflow that lacks an input shows the command instead of starting", () => {
+		const [first, second] = PROJECT.workflows;
+		const inputs = { channel: { description: "Where to", default: null }, note: { description: null, default: "" } };
+		const { panel, acted } = open({ ...PROJECT, workflows: [{ ...first!, inputs }, second!] });
+		const lines = panel.render(WIDTH);
+		const click = (text: string) => {
+			const y = lines.findIndex((line) => line.includes(text));
+			expect(y).toBeGreaterThan(0);
+			panel.handleMouse({ type: "click", button: "left", x: 5, y } as any);
+		};
+
+		click("Run the specs");
+		click("/packager:run test --input channel=");
+		// Needs `test`, so it lacks the same value.
+		click("/packager:run release --input channel=");
+		expect(acted).toEqual([]);
+	});
+
+	test("an input with a default keeps the workflow startable", () => {
+		const [first] = PROJECT.workflows;
+		const inputs = { who: { description: null, default: "world" } };
+		const { panel, acted } = open({ ...PROJECT, workflows: [{ ...first!, inputs }] });
+		const y = panel.render(WIDTH).findIndex((line) => line.includes("takes who"));
+
+		panel.handleMouse({ type: "click", button: "left", x: 5, y } as any);
+		expect(acted).toEqual([{ kind: "run", workflow: "test" }]);
 	});
 
 	test("while a run is active only stop and the checkout choice can be pressed", () => {

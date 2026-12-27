@@ -5,14 +5,19 @@ import { messageOf } from './packager'
 
 type Input = Readonly<Record<string, unknown>>
 
+/**
+ * What a call does: `reads` changes nothing, `writes` changes files without running code from
+ * the project, and `runs` runs such code, so it goes through the session's one visible run.
+ */
+export type Effect = 'reads' | 'writes' | 'runs'
+
 export type ToolSpec = {
   name: string
   title: string
   description: string
   /** JSON Schema of the input. */
   schema: { type: 'object'; properties: Record<string, unknown>; required?: string[]; additionalProperties: false }
-  /** Runs code from the project, so it goes through the session's one visible run. */
-  isRun: boolean
+  effect: Effect
   /** The command line after `packager`. Throws on input that the schema cannot rule out. */
   args: (input: Input, cwd: string) => string[]
 }
@@ -45,9 +50,27 @@ function values(input: Input, key: string): string[] {
   return given.map(item => required({ [key]: item }, key))
 }
 
+function artifacts(input: Input): string[] {
+  const given = values(input, 'artifacts')
+  if (given.length === 0) throw new Error('artifacts must name at least one file')
+  return given
+}
+
 function option(input: Input, key: string, name = `--${key}`): string[] {
   const given = value(input, key)
   return given === undefined ? [] : [name, given]
+}
+
+// The workflow's inputs as `--input NAME=VALUE`. A value may be empty or start with a dash,
+// since it is never an argument of its own.
+function inputs(input: Input): string[] {
+  const given = input['inputs'] ?? {}
+  if (typeof given !== 'object' || Array.isArray(given)) throw new Error('inputs must be an object of strings')
+  return Object.entries(given).flatMap(([name, content]) => {
+    if (name === '' || name.includes('=')) throw new Error(`"${name}" is not an input name`)
+    if (typeof content !== 'string') throw new Error(`input ${name} must be a string`)
+    return ['--input', `${name}=${content}`]
+  })
 }
 
 const project = (input: Input, cwd: string) => value(input, 'project') ?? cwd
@@ -58,15 +81,17 @@ export const TOOLS: readonly ToolSpec[] = [
     title: 'Check manifest',
     description: 'Validate a Packager manifest without building. Returns the name, version, formats and platforms as JSON, or the error.',
     schema: { type: 'object', properties: { project: PROJECT, config: CONFIG }, additionalProperties: false },
-    isRun: false,
+    effect: 'reads',
     args: (input, cwd) => ['check', project(input, cwd), ...option(input, 'config'), '--json'],
   },
   {
     name: 'workflows',
     title: 'List workflows',
-    description: 'List the named workflows of a Packager manifest as JSON: description, needs, matrix, secret names and steps.',
+    description:
+      'List the named workflows of a Packager manifest as JSON: description, needs, matrix, inputs, secret names and steps. ' +
+      'An input whose default is null must be given to run the workflow.',
     schema: { type: 'object', properties: { project: PROJECT, config: CONFIG }, additionalProperties: false },
-    isRun: false,
+    effect: 'reads',
     args: (input, cwd) => ['run', '--list', '--json', ...option(input, 'config'), project(input, cwd)],
   },
   {
@@ -79,7 +104,7 @@ export const TOOLS: readonly ToolSpec[] = [
       required: ['artifact'],
       additionalProperties: false,
     },
-    isRun: false,
+    effect: 'reads',
     args: input => ['inspect', required(input, 'artifact'), '--json'],
   },
   {
@@ -95,12 +120,27 @@ export const TOOLS: readonly ToolSpec[] = [
       required: ['artifacts'],
       additionalProperties: false,
     },
-    isRun: false,
-    args: input => {
-      const artifacts = values(input, 'artifacts')
-      if (artifacts.length === 0) throw new Error('artifacts must name at least one file')
-      return ['verify', ...artifacts, ...(input['require_checksum'] === true ? ['--require-checksum'] : [])]
+    effect: 'reads',
+    args: input => ['verify', ...artifacts(input), ...(input['require_checksum'] === true ? ['--require-checksum'] : [])],
+  },
+  {
+    name: 'merge',
+    title: 'Merge artifacts',
+    description:
+      'Verify artifacts that were built separately, such as one per platform, and write one SHA256SUMS beside them, ' +
+      'with an install.sh when the manifest names a repository. All artifacts must be in one folder with their sidecar files.',
+    schema: {
+      type: 'object',
+      properties: {
+        artifacts: { ...texts('Paths of the artifacts.'), minItems: 1 },
+        project: PROJECT,
+        config: CONFIG,
+      },
+      required: ['artifacts'],
+      additionalProperties: false,
     },
+    effect: 'writes',
+    args: (input, cwd) => ['merge', ...artifacts(input), '--project', project(input, cwd), ...option(input, 'config'), '--json'],
   },
   {
     name: 'build',
@@ -120,7 +160,7 @@ export const TOOLS: readonly ToolSpec[] = [
       },
       additionalProperties: false,
     },
-    isRun: true,
+    effect: 'runs',
     args: (input, cwd) => {
       const isReproducible = input['reproducible'] === true
       return [
@@ -143,6 +183,11 @@ export const TOOLS: readonly ToolSpec[] = [
       type: 'object',
       properties: {
         workflow: text('Name of the workflow.'),
+        inputs: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: 'Values by name for the inputs that the workflow and those it needs declare.',
+        },
         project: PROJECT,
         config: CONFIG,
         clean: flag('Run in a temporary checkout of the last commit instead of the working tree.'),
@@ -153,7 +198,7 @@ export const TOOLS: readonly ToolSpec[] = [
       required: ['workflow'],
       additionalProperties: false,
     },
-    isRun: true,
+    effect: 'runs',
     args: (input, cwd) => {
       const jobs = input['jobs']
       if (jobs !== undefined && !(Number.isInteger(jobs) && (jobs as number) > 0)) {
@@ -164,6 +209,7 @@ export const TOOLS: readonly ToolSpec[] = [
         required(input, 'workflow'),
         project(input, cwd),
         ...option(input, 'config'),
+        ...inputs(input),
         ...(input['clean'] === true ? ['--clean'] : []),
         ...option(input, 'revision'),
         ...option(input, 'container'),

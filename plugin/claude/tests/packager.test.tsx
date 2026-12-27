@@ -37,10 +37,17 @@ const typed = (name: string, args = '') => ({
 }) as const
 
 type Piece = { stream: 'stdout' | 'stderr'; text: string } | { exit: { code: number | null; signal: string | null } }
-type Setup = { isPlaced?: boolean; checkError?: string; isMissing?: boolean; pieces?: Piece[] }
+type Setup = { isPlaced?: boolean; checkError?: string; isMissing?: boolean; pieces?: Piece[]; workflows?: object[] }
+
+// `publish` cannot start without a value; `ship` needs it, `greet` has a default.
+const WITH_INPUTS = [
+  { ...WORKFLOWS[0], name: 'publish', inputs: { channel: { description: 'Where to', default: null } } },
+  { ...WORKFLOWS[0], name: 'ship', needs: ['publish'], inputs: {} },
+  { ...WORKFLOWS[0], name: 'greet', inputs: { who: { description: null, default: 'world' } } },
+]
 
 // Answers the engine beneath the plugin. A run gives `pieces`, then waits for a signal.
-function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, pieces = [] }: Setup = {}) {
+function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, pieces = [], workflows = WORKFLOWS }: Setup = {}) {
   const clock = mock.clock(on)
   const ran: string[][] = []
   const opened: string[][] = []
@@ -68,7 +75,7 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
     const args = e.argv.slice(1)
     ran.push([...args])
     const isFailed = args[0] === 'check' && checkError !== ''
-    const stdout = args[0] === 'check' ? JSON.stringify(MANIFEST) : args[0] === 'run' ? JSON.stringify(WORKFLOWS) : '[]'
+    const stdout = args[0] === 'check' ? JSON.stringify(MANIFEST) : args[0] === 'run' ? JSON.stringify(workflows) : '[]'
     return {
       value: {
         exitCode: isFailed ? 1 : 0,
@@ -230,7 +237,7 @@ test('/packager:check points to /packager:init without a manifest', async ($, on
 test('a session registers every tool, and only build and run as running code', async ($, on) => {
   const { tools } = engine(on)
   await $.session.start({ source: 'startup', cwd: '/w' } as never)
-  expect(tools).toEqual(['check reads', 'workflows reads', 'inspect reads', 'verify reads', 'build runs code', 'run runs code'])
+  expect(tools).toEqual(['check reads', 'workflows reads', 'inspect reads', 'verify reads', 'merge', 'build runs code', 'run runs code'])
 })
 
 test('of two runs started at once only one opens a process', async ($, on) => {
@@ -267,4 +274,30 @@ test('a failed run is an error that carries only the end of a long output', asyn
   engine(on, { pieces: [{ stream: 'stdout', text }, { exit: { code: 1, signal: null } }] })
   const answer = await $.tool.run({ tool: 'mcp__packager__run', workflow: 'test' } as never)
   expect(answer.deny).toMatch(/run test failed[\s\S]*\(580 earlier lines left out\)\nline 580\n[\s\S]*line 699$/)
+})
+
+test('the run tool passes inputs as they are, also empty ones and ones with a dash', async ($, on) => {
+  const { opened } = engine(on, { pieces: [{ exit: { code: 0, signal: null } }] })
+  await $.tool.run({ tool: 'mcp__packager__run', workflow: 'test', inputs: { channel: 'a=b c', note: '', level: '-1' } } as never)
+  expect(opened).toEqual([['packager', 'run', 'test', '/w', '--input', 'channel=a=b c', '--input', 'note=', '--input', 'level=-1']])
+})
+
+test('the merge tool answers without opening a run', async ($, on) => {
+  const { ran, opened } = engine(on)
+  const answer = await $.tool.run({ tool: 'mcp__packager__merge', artifacts: ['dist/a.zip', 'dist/b.zip'] } as never)
+  expect(answer.deny).toBe(undefined)
+  expect(ran).toEqual([['merge', 'dist/a.zip', 'dist/b.zip', '--project', '/w', '--json']])
+  expect(opened).toEqual([])
+})
+
+test('the panel shows the command for a missing input and starts what has defaults', async ($, on) => {
+  const { opened } = engine(on, { workflows: WITH_INPUTS })
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ key: 'inputs:publish' }))?.text).toMatch(/run publish --input channel=/)
+  expect((await ui.find({ key: 'inputs:ship' }))?.text).toMatch(/run ship --input channel=/)
+  expect(await ui.find({ key: 'inputs:greet' })).toBe(undefined)
+  await ui.press({ key: 'workflow:greet' })
+  expect(opened).toEqual([['packager', 'run', 'greet', '/w']])
+  await ui.unmount()
 })
