@@ -38,7 +38,7 @@ pi install ./plugin
 The panel shows the manifest, its workflows, timers, runners and push hook, and the live output of the active run.
 
 - **Workflows:** each workflow has a page with its inputs, secrets and options, such as a clean checkout, a revision, a container or the number of jobs. It starts the workflow or shows a dry run. A required input must be filled in first, and secrets missing from the environment are named.
-- **Packages:** the build page selects formats and platforms, and whether to verify the result. The artifacts page lists the output folder and inspects, verifies or merges the packages you select.
+- **Packages:** the build page selects formats and platforms, and whether to verify the result. The artifacts page lists the output folder with sizes and checksums, and inspects, verifies or merges the packages you select.
 - **Runs:** the last runs of the session stay available with the end of their output. Each can be run again, and a failed run can be handed to the agent.
 - **Automation:** timers, runners and the push hook can be installed and removed. The panel shows the exact command and runs it only after you confirm. It does not remove files that were changed by hand, or a push hook that Packager did not write. The push hook appears only when the installed `packager` has `packager hook show`.
 - **Failures:** while the project has timers or runners, their state is read once a minute, and a run that fails is reported. "fix" reads the end of its log from the user journal and hands it to the agent.
