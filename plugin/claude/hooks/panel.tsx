@@ -31,6 +31,8 @@ async function act($: EngineInterface, event: PanelEvent): Promise<void> {
       if ('problem' in started) $.ui.toast(started.problem)
       return
     }
+    case 'list':
+      return act($, { kind: 'listed', folder: effect.folder, files: await filesIn($, effect.folder) })
     case 'print':
       return act($, { kind: 'printed', args: effect.args, ...(await printed($, effect.args, view.cwd)) })
     case 'stop':
@@ -52,6 +54,15 @@ async function printed($: EngineInterface, args: string[], cwd: string): Promise
     return output.exitCode === 0 ? { ok: true, text: output.stdout } : { ok: false, text: errorOf(output) }
   } catch (error) {
     return { ok: false, text: messageOf(error) }
+  }
+}
+
+/** The names of the files in a folder; none when the folder cannot be read. */
+async function filesIn($: EngineInterface, folder: string): Promise<string[]> {
+  try {
+    return (await $.fs.list(folder)).map(entry => entry.name)
+  } catch {
+    return []
   }
 }
 

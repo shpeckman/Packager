@@ -109,7 +109,12 @@ export type PanelPage =
   | { kind: 'home' }
   | { kind: 'workflow'; draft: RunDraft }
   | { kind: 'run'; id: number }
+  | { kind: 'build'; draft: BuildDraft }
+  | { kind: 'artifacts'; isListed: boolean; files: string[]; chosen: string[] }
   | { kind: 'output'; title: string; args: string[]; status: 'running' | 'passed' | 'failed'; lines: string[]; back: PanelPage }
+
+/** What the build page starts: the checked formats, platforms and checks. */
+export type BuildDraft = { formats: string[]; platforms: string[]; verify: boolean; reproducible: boolean }
 
 /** What the user filled in for a run. *inputs* holds only given values: an empty text is a value, a missing name is not. */
 export type RunDraft = {

@@ -391,3 +391,61 @@ test('a dry run shows its output in the panel and starts no run', async ($, on) 
   expect((await ui.find({ key: 'form:title' }))?.text).toMatch(/test/)
   await ui.unmount()
 })
+
+test('the build page passes on the chosen formats and verifies', async ($, on) => {
+  const { opened } = engine(on)
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'build' })
+  await ui.press({ key: 'build:format:zip' })
+  await ui.press({ key: 'build:verify' })
+  await ui.press({ key: 'build:start' })
+  expect(opened).toHaveLength(1)
+  expect(opened[0]?.slice(0, 3)).toEqual(['packager', 'ci', '/w'])
+  expect(opened[0]?.join(' ')).toMatch(/--format[ =]run$/)
+  await ui.unmount()
+})
+
+test('the artifacts page lists the output folder and verifies the chosen artifact', async ($, on) => {
+  const { opened, ran } = engine(on)
+  const listed: string[] = []
+  on('fs.list', (_, e) => {
+    listed.push(e.path)
+    const names = ['demo-1.2.3.run', 'demo-1.2.3.run.sha256', 'demo-1.2.3.zip']
+    return { value: names.map(name => ({ name, kind: 'file', size: 1, mtimeMs: 0 })) } as never
+  })
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'artifacts' })
+  expect(listed).toEqual(['/w/dist'])
+  expect(await ui.find({ key: 'artifacts:file:demo-1.2.3.zip' })).toBeDefined()
+  expect(await ui.find({ key: 'artifacts:file:demo-1.2.3.run.sha256' })).toBeUndefined()
+
+  await ui.press({ key: 'artifacts:file:demo-1.2.3.run' })
+  await ui.press({ key: 'artifacts:verify' })
+  expect(ran.find(args => args[0] === 'verify')?.join(' ')).toMatch(/\/w\/dist\/demo-1\.2\.3\.run/)
+  expect(opened).toEqual([])
+  await ui.press({ key: 'output:back' })
+  expect((await ui.find({ key: 'artifacts:file:demo-1.2.3.run' }))?.text).toMatch(/\[x\]/)
+  await ui.unmount()
+})
+
+test('an output folder that cannot be read counts as empty', async ($, on) => {
+  engine(on)
+  on('fs.list', () => {
+    throw new Error('ENOENT')
+  })
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'artifacts' })
+  expect((await ui.find({ key: 'artifacts:empty' }))?.text).toMatch(/nothing built yet/)
+  await ui.unmount()
+})
+
+test('/packager:inspect prints without opening a run', async ($, on) => {
+  const { opened, ran } = engine(on)
+  await $.command.run(typed('inspect', 'dist/demo-1.2.3.run'))
+  expect(ran.filter(args => args[0] === 'inspect')).toHaveLength(1)
+  expect(opened).toEqual([])
+  expect((await $.command.run(typed('verify', 'dist/*'))).text).toBe('markdown command')
+})

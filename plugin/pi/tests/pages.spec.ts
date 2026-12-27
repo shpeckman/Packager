@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { PanelPage, PanelView, Project, Workflow } from "../../claude/types";
 import { type PanelEvent, pageOf, reduce, workflowRows } from "../../shared/pages";
 
@@ -26,9 +26,9 @@ const PROJECT = {
 const HOME: PanelView = { cwd: "/w", clean: false, page: { kind: "home" } };
 
 /** Applies *events* one after another and returns the last step. */
-function play(events: PanelEvent[], view = HOME) {
+function play(events: PanelEvent[], view = HOME, project = PROJECT) {
 	let step: ReturnType<typeof reduce> = { view };
-	for (const event of events) step = reduce(step.view, event, PROJECT);
+	for (const event of events) step = reduce(step.view, event, project);
 	return step;
 }
 
@@ -99,4 +99,94 @@ test("the page shows secrets, matrix and the needed workflows", () => {
 test("the page of a workflow that is gone is the first page", () => {
 	const page: PanelPage = { kind: "workflow", draft: { workflow: "old", inputs: {}, revision: "", container: "", jobs: "" } };
 	expect(pageOf(page, PROJECT)).toEqual({ kind: "home" });
+});
+
+const PACKAGED = {
+	...PROJECT,
+	manifest: { name: "app", version: "1.0.0", description: "", path: "/work/app/packager.json", formats: ["run", "zip"], platforms: ["linux-x64", "linux-arm64"], repository: null },
+} as unknown as Ready;
+
+const packaged = (events: PanelEvent[], view = HOME) => play(events, view, PACKAGED);
+const toggle = (kind: "format" | "platform" | "artifact" | "check", name: string) => ({ kind: "toggle", choice: { kind, name } }) as PanelEvent;
+
+describe("build page", () => {
+	const build = (...events: PanelEvent[]) => packaged([{ kind: "open-build" }, ...events, { kind: "build" }]);
+	const argsAfter = (...events: PanelEvent[]) => {
+		const { effect } = build(...events);
+		return effect?.kind === "run" ? effect.args : undefined;
+	};
+
+	test("everything chosen is a plain build", () => {
+		expect(argsAfter()).toEqual(["build", "/w"]);
+		expect(argsAfter(toggle("format", "run"), toggle("format", "run"))).toEqual(["build", "/w"]);
+		expect(build().view.page).toEqual({ kind: "home" });
+	});
+
+	test("a part of the formats and platforms is passed on", () => {
+		const args = argsAfter(toggle("format", "zip"), toggle("platform", "linux-x64"), toggle("check", "verify"), toggle("check", "reproducible"))!;
+		const text = args.join(" ");
+		expect(text).toMatch(/--format[ =]run\b/);
+		expect(text).toMatch(/--platform[ =]linux-arm64\b/);
+		expect(text).not.toContain("zip");
+		expect(text).not.toContain("linux-x64");
+		expect(args[0]).toBe("ci");
+		expect(args).toContain("--reproducible");
+	});
+
+	test("nothing chosen is a problem", () => {
+		const { effect, problem, view } = build(toggle("format", "run"), toggle("format", "zip"));
+		expect(effect).toBeUndefined();
+		expect(problem).toContain("formats");
+		expect(view.page.kind).toBe("build");
+	});
+});
+
+describe("artifacts page", () => {
+	const DIST = "/work/app/dist";
+	const listed: PanelEvent = { kind: "listed", folder: DIST, files: ["b.zip", "b.zip.sha256", "SHA256SUMS", "a.run", "c.tar.gz"] };
+	const open = () => packaged([{ kind: "open-artifacts" }, listed]).view;
+
+	test("lists the packages of the output folder", () => {
+		expect(packaged([{ kind: "open-artifacts" }]).effect).toEqual({ kind: "list", folder: DIST });
+		expect(open().page).toMatchObject({ kind: "artifacts", isListed: true, files: ["a.run", "b.zip", "c.tar.gz"], chosen: [] });
+		const other = packaged([{ kind: "open-artifacts" }, { ...listed, folder: "/other/dist" } as PanelEvent]).view;
+		expect(other.page).toMatchObject({ isListed: false, files: [] });
+	});
+
+	test("the commands get the chosen artifacts", () => {
+		const both = [toggle("artifact", "a.run"), toggle("artifact", "b.zip")];
+		for (const kind of ["verify", "merge"] as const) {
+			const { effect } = packaged([...both, { kind }], open());
+			expect(effect).toMatchObject({ kind: "print" });
+			const args = effect?.kind === "print" ? effect.args : [];
+			expect(args.slice(0, 3)).toEqual([kind, `${DIST}/a.run`, `${DIST}/b.zip`]);
+		}
+	});
+
+	test("a missing or an ambiguous choice is a problem", () => {
+		for (const kind of ["inspect", "verify", "merge"] as const) {
+			const { effect, problem } = packaged([{ kind }], open());
+			expect(effect).toBeUndefined();
+			expect(problem).toBeTruthy();
+		}
+		const { effect, problem } = packaged([toggle("artifact", "a.run"), toggle("artifact", "b.zip"), { kind: "inspect" }], open());
+		expect(effect).toBeUndefined();
+		expect(problem).toContain("one artifact");
+	});
+
+	test("inspect shows a readable list and leads back to the choice", () => {
+		const step = packaged([toggle("artifact", "a.run"), { kind: "inspect" }], open());
+		const args = step.effect?.kind === "print" ? step.effect.args : [];
+		const text = JSON.stringify({ path: `${DIST}/a.run`, bytes: 12, sha256: "abc", entries: ["bin/app", "README"] });
+		const shown = packaged([{ kind: "printed", args, ok: true, text }], step.view);
+		const lines = shown.view.page.kind === "output" ? shown.view.page.lines.join("\n") : "";
+		expect(lines).toContain("12 bytes");
+		expect(lines).toContain("sha256 abc");
+		expect(lines).toContain("bin/app");
+		expect(lines).not.toContain("{");
+		expect(packaged([{ kind: "back" }], shown.view).view.page).toMatchObject({ kind: "artifacts", chosen: ["a.run"] });
+
+		const failed = packaged([{ kind: "printed", args, ok: false, text: "packager: no such file" }], step.view);
+		expect(failed.view.page).toMatchObject({ status: "failed", lines: ["packager: no such file"] });
+	});
 });

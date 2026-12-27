@@ -1,13 +1,16 @@
 // The pages behind the panel's first one, and what each action does to the panel. Nothing here
 // touches a host: `reduce` returns the next view and the effect that the host carries out.
 
-import type { PanelPage, PanelView, Project, Run, RunDraft, Workflow } from '../claude/types'
-import { planOf, requiredInputs, secretsOf } from './packager'
+import type { BuildDraft, PanelPage, PanelView, Project, Run, RunDraft, Workflow } from '../claude/types'
+import { folderOf, planOf, requiredInputs, secretsOf } from './packager'
 import { endedRows, runSpans, section, span } from './rows'
-import type { Action, FieldRef, Row } from './rows'
-import { argsFor, TOOLS } from './tools'
+import type { Action, Choice, FieldRef, Row } from './rows'
+import { argsFor, TOOLS, type ToolSpec } from './tools'
 
-const RUN = TOOLS.find(tool => tool.name === 'run')!
+const [RUN, BUILD, INSPECT, VERIFY, MERGE] = ['run', 'build', 'inspect', 'verify', 'merge'].map(
+  name => TOOLS.find(tool => tool.name === name)!,
+) as [ToolSpec, ToolSpec, ToolSpec, ToolSpec, ToolSpec]
+const ARTIFACT = /\.(run|tar\.gz|zip)$/
 
 type Ready = Extract<Project, { state: 'ready' }>
 type OutputPage = Extract<PanelPage, { kind: 'output' }>
@@ -17,11 +20,15 @@ export type PanelEffect =
   // Without *cwd* the run starts in the folder of the view.
   | { kind: 'run'; args: string[]; cwd?: string }
   | { kind: 'print'; args: string[] }
+  | { kind: 'list'; folder: string }
   | { kind: 'stop' }
   | { kind: 'fix'; id: number }
 
 /** An action of the user, or the result of a `print` effect. */
-export type PanelEvent = Action | { kind: 'printed'; args: string[]; ok: boolean; text: string }
+export type PanelEvent =
+  | Action
+  | { kind: 'printed'; args: string[]; ok: boolean; text: string }
+  | { kind: 'listed'; folder: string; files: string[] }
 
 const HOME: PanelPage = { kind: 'home' }
 const OUTPUT_TONES = { running: 'accent', passed: 'success', failed: 'error' } as const
@@ -35,6 +42,7 @@ function missingInputs(project: Ready, draft: RunDraft): string[] {
 
 /** The page to show for *page*: the first one when its workflow is not in *project*. */
 export function pageOf(page: PanelPage, project: Project): PanelPage {
+  if (page.kind === 'build' || page.kind === 'artifacts') return project.state === 'ready' ? page : HOME
   if (page.kind !== 'workflow') return page
   const isKnown = project.state === 'ready' && project.workflows.some(({ name }) => name === page.draft.workflow)
   return isKnown ? page : HOME
@@ -145,6 +153,118 @@ export function workflowRows(project: Ready, draft: RunDraft, clean: boolean, is
   ]
 }
 
+/** A build of everything in the manifest, without checks. */
+function newBuild({ manifest }: Ready): BuildDraft {
+  return { formats: [...manifest.formats], platforms: [...manifest.platforms], verify: false, reproducible: false }
+}
+
+/** The folder a build writes to when no other one is given. */
+function outputFolder({ manifest }: Ready): string {
+  return `${folderOf(manifest.path)}/dist`
+}
+
+function toggled(names: readonly string[], name: string): string[] {
+  return names.includes(name) ? names.filter(other => other !== name) : [...names, name]
+}
+
+/** The page after a checkbox was pressed; a checkbox of another page changes nothing. */
+function toggle(page: PanelPage, choice: Choice): PanelPage {
+  if (page.kind === 'artifacts' && choice.kind === 'artifact') return { ...page, chosen: toggled(page.chosen, choice.name) }
+  if (page.kind !== 'build') return page
+  const { draft } = page
+  switch (choice.kind) {
+    case 'format':
+      return { ...page, draft: { ...draft, formats: toggled(draft.formats, choice.name) } }
+    case 'platform':
+      return { ...page, draft: { ...draft, platforms: toggled(draft.platforms, choice.name) } }
+    case 'check':
+      return { ...page, draft: { ...draft, [choice.name]: !draft[choice.name] } }
+    default:
+      return page
+  }
+}
+
+type Made = ReturnType<typeof argsFor>
+
+/** The command of a build. A list with everything checked is left to the manifest. */
+function buildArgs({ manifest }: Ready, draft: BuildDraft, cwd: string): Made {
+  const input: Record<string, unknown> = { verify: draft.verify, reproducible: draft.reproducible }
+  for (const list of ['formats', 'platforms'] as const) {
+    const chosen = manifest[list].filter(name => draft[list].includes(name))
+    if (chosen.length === manifest[list].length) continue
+    if (chosen.length === 0) return { problem: `Choose at least one of the ${list}.` }
+    input[list] = chosen
+  }
+  return argsFor(BUILD, input, cwd)
+}
+
+/** The command for the chosen artifacts. */
+function artifactArgs(kind: 'inspect' | 'verify' | 'merge', project: Ready, chosen: readonly string[], cwd: string): Made {
+  const paths = chosen.map(file => `${outputFolder(project)}/${file}`)
+  if (paths.length === 0) return { problem: 'Choose an artifact first.' }
+  if (kind === 'verify') return argsFor(VERIFY, { artifacts: paths }, cwd)
+  if (kind === 'merge') return argsFor(MERGE, { artifacts: paths }, cwd)
+  return paths.length === 1 ? argsFor(INSPECT, { artifact: paths[0] }, cwd) : { problem: 'Choose one artifact to inspect.' }
+}
+
+/** The lines of a finished short command; the JSON of `inspect` as a readable list. */
+function outputLines({ args, ok, text }: { args: string[]; ok: boolean; text: string }): string[] {
+  const lines = text.trimEnd().split('\n')
+  if (!ok || args[0] !== 'inspect') return lines
+  try {
+    const { path, bytes, sha256, entries } = JSON.parse(text) as { path: string; bytes: number; sha256: string; entries: string[] }
+    return [path, `${bytes} bytes`, `sha256 ${sha256}`, `${entries.length} entries`, ...entries.map(entry => `  ${entry}`)]
+  } catch {
+    return lines
+  }
+}
+
+function checkbox(key: string, isOn: boolean, choice: Choice, hint = ''): Row {
+  const spans = [span(isOn ? '[x]' : '[ ]', 'accent'), span(` ${choice.name}`)]
+  return { key, spans: hint === '' ? spans : [...spans, span(`  ${hint}`, 'dim')], action: { kind: 'toggle', choice } }
+}
+
+/** A row that starts something, or says why it cannot. */
+function startRow(key: string, label: string, action: Action, made: Made, isBusy = false): Row {
+  if ('problem' in made) return { key, spans: [span(label, 'dim'), span(`  ${made.problem}`, 'dim')] }
+  if (isBusy) return { key, spans: [span(label, 'dim'), span('  another run is active', 'dim')] }
+  return { key, spans: [span(label, 'accent'), span(`  packager ${made.args.join(' ')}`, 'dim')], action }
+}
+
+/** The page that chooses what a build makes. */
+export function buildRows(project: Ready, draft: BuildDraft, cwd: string, isBusy: boolean): Row[] {
+  const { formats, platforms } = project.manifest
+  return [
+    startRow('build:start', 'start build', { kind: 'build' }, buildArgs(project, draft, cwd), isBusy),
+    ...section('Formats', formats.map(name => checkbox(`build:format:${name}`, draft.formats.includes(name), { kind: 'format', name }))),
+    ...section('Platforms', platforms.map(name => checkbox(`build:platform:${name}`, draft.platforms.includes(name), { kind: 'platform', name }))),
+    ...section('Checks', [
+      checkbox('build:verify', draft.verify || draft.reproducible, { kind: 'check', name: 'verify' }, 'check the finished packages'),
+      checkbox('build:reproducible', draft.reproducible, { kind: 'check', name: 'reproducible' }, 'build twice and compare, includes verify'),
+    ]),
+    { key: 'build:gap', spans: [span('')] },
+    { key: 'build:back', spans: [span('back', 'accent')], action: { kind: 'back' } },
+  ]
+}
+
+/** The page with the built packages and what can be done with them. */
+export function artifactRows(project: Ready, page: Extract<PanelPage, { kind: 'artifacts' }>, cwd: string): Row[] {
+  const made = (kind: 'inspect' | 'verify' | 'merge') => artifactArgs(kind, project, page.chosen, cwd)
+  const empty = page.isListed ? 'nothing built yet' : 'reading the folder…'
+  return [
+    ...section(`Artifacts in ${outputFolder(project)}`, page.files.length === 0
+      ? [{ key: 'artifacts:empty', spans: [span(empty, 'dim')] }]
+      : page.files.map(name => checkbox(`artifacts:file:${name}`, page.chosen.includes(name), { kind: 'artifact', name }))),
+    ...section('With the chosen ones', [
+      startRow('artifacts:inspect', 'inspect', { kind: 'inspect' }, made('inspect')),
+      startRow('artifacts:verify', 'verify ', { kind: 'verify' }, made('verify')),
+      startRow('artifacts:merge', 'merge  ', { kind: 'merge' }, made('merge')),
+    ]),
+    { key: 'artifacts:gap', spans: [span('')] },
+    { key: 'artifacts:back', spans: [span('back', 'accent')], action: { kind: 'back' } },
+  ]
+}
+
 /** The page with the output of a short command. */
 export function outputRows(page: OutputPage): Row[] {
   return [
@@ -229,13 +349,47 @@ export function reduce(view: PanelView, event: PanelEvent, project: Project): { 
     case 'printed': {
       // The user may have left the page, or opened another, before the command ended.
       if (page.kind !== 'output' || page.status !== 'running' || page.args.join('\0') !== event.args.join('\0')) return { view }
-      return { view: show({ ...page, status: event.ok ? 'passed' : 'failed', lines: event.text.trimEnd().split('\n') }) }
+      return { view: show({ ...page, status: event.ok ? 'passed' : 'failed', lines: outputLines(event) }) }
     }
     case 'clean':
       return { view: { ...view, clean: !view.clean } }
-    case 'build':
-    case 'ci':
-      return { view, effect: { kind: 'run', args: [event.kind, view.cwd] } }
+    case 'open-build':
+      return project.state === 'ready' ? { view: show({ kind: 'build', draft: newBuild(project) }) } : { view }
+    case 'open-artifacts':
+      if (project.state !== 'ready') return { view }
+      return {
+        view: show({ kind: 'artifacts', isListed: false, files: [], chosen: [] }),
+        effect: { kind: 'list', folder: outputFolder(project) },
+      }
+    case 'listed': {
+      if (page.kind !== 'artifacts' || project.state !== 'ready' || event.folder !== outputFolder(project)) return { view }
+      const files = event.files.filter(file => ARTIFACT.test(file)).sort()
+      return { view: show({ ...page, isListed: true, files, chosen: page.chosen.filter(file => files.includes(file)) }) }
+    }
+    case 'toggle':
+      return { view: show(toggle(page, event.choice)) }
+    case 'build': {
+      if (page.kind !== 'build' || project.state !== 'ready') return { view }
+      const made = buildArgs(project, page.draft, view.cwd)
+      if ('problem' in made) return { view, problem: made.problem }
+      return { view: show(HOME), effect: { kind: 'run', args: made.args } }
+    }
+    case 'inspect':
+    case 'verify':
+    case 'merge': {
+      if (page.kind !== 'artifacts' || project.state !== 'ready') return { view }
+      const made = artifactArgs(event.kind, project, page.chosen, view.cwd)
+      if ('problem' in made) return { view, problem: made.problem }
+      const output: OutputPage = {
+        kind: 'output',
+        title: `${event.kind} ${page.chosen.join(' ')}`,
+        args: made.args,
+        status: 'running',
+        lines: [],
+        back: page,
+      }
+      return { view: show(output), effect: { kind: 'print', args: made.args } }
+    }
     case 'show-run':
       return { view: show({ kind: 'run', id: event.id }) }
     case 'again':

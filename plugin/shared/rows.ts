@@ -19,12 +19,22 @@ export type Action =
   | { kind: 'edit'; ref: FieldRef; value: string }
   | { kind: 'unset'; input: string }
   | { kind: 'clean' }
+  | { kind: 'open-build' }
+  | { kind: 'toggle'; choice: Choice }
   | { kind: 'build' }
-  | { kind: 'ci' }
+  | { kind: 'open-artifacts' }
+  | { kind: 'inspect' }
+  | { kind: 'verify' }
+  | { kind: 'merge' }
   | { kind: 'stop' }
   | { kind: 'fix'; id: number }
   | { kind: 'show-run'; id: number }
   | { kind: 'again'; args: string[]; cwd: string }
+
+/** One checkbox of the build page or the artifacts page. */
+export type Choice =
+  | { kind: 'format' | 'platform' | 'artifact'; name: string }
+  | { kind: 'check'; name: 'verify' | 'reproducible' }
 
 /** *key* is unique in the panel and stays the same while the panel changes. A row has an action, a field or neither. */
 export type Row = { key: string; spans: Span[]; action?: Action; field?: Field }

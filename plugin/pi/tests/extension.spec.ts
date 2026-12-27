@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -284,6 +284,33 @@ describe("panel", () => {
 		click("run again");
 		await until(() => pi.notes.length === 5);
 		expect(pi.notes[4]).toEqual([expect.stringContaining("run fail failed"), "error"] as any);
+	});
+
+	test("lists the output folder and verifies the chosen artifact", async () => {
+		mkdirSync(join(folder, "dist"), { recursive: true });
+		writeFileSync(join(folder, "dist", "app.zip"), "");
+		const pi = await start();
+		await pi.shortcuts["alt+k"].handler(pi.ctx);
+		await until(() => pi.panels.length === 1);
+		const shows = (label: string) => pi.panels[0].render(120).findIndex((line: string) => line.includes(label));
+		const click = (label: string) => {
+			expect(shows(label)).toBeGreaterThan(-1);
+			pi.panels[0].handleMouse({ type: "click", button: "left", x: 3, y: shows(label) });
+		};
+		await until(() => shows("inspect, verify or merge") > -1);
+		click("inspect, verify or merge");
+		await until(() => shows("app.zip") > -1);
+		click("app.zip");
+		click("verify");
+		await until(() => pi.executed.some((args) => args[0] === "verify"));
+		expect(pi.executed.find((args) => args[0] === "verify")).toContain(join(folder, "dist", "app.zip"));
+	});
+
+	test("the artifact commands print without a run", async () => {
+		const pi = await start();
+		await pi.type("/packager:inspect dist/app.zip");
+		await until(() => pi.executed.some((args) => args[0] === "inspect"));
+		expect(pi.executed.find((args) => args[0] === "inspect")).toContain("dist/app.zip");
 	});
 });
 

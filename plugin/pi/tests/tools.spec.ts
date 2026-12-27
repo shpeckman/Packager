@@ -80,6 +80,8 @@ describe("printing runs", () => {
 		expect(call("run", { workflow: "test", dry_run: true })).toEqual({ args: ["run", "test", "/w", "--dry-run"] });
 		expect(isPrinting(["run", "test", "/w", "--dry-run"])).toBe(true);
 		expect(isPrinting(["run", "test", "/w"])).toBe(false);
+		for (const name of ["inspect", "verify", "merge"]) expect(isPrinting([name, "dist/a.run"])).toBe(true);
+		expect(isPrinting(["build", "/w"])).toBe(false);
 	});
 
 	test("command text with shell syntax goes to the agent", () => {

@@ -3,7 +3,7 @@
 
 import type { PanelView, Project, Run, Runner, Timer } from '../claude/types'
 import { requiredInputs } from './packager'
-import { outputRows, pageOf, pastRunRows, workflowRows } from './pages'
+import { artifactRows, buildRows, outputRows, pageOf, pastRunRows, workflowRows } from './pages'
 import { endedRows, runSpans, section, span } from './rows'
 import type { Action, Row } from './rows'
 import { isActive } from './run'
@@ -85,9 +85,7 @@ function runnerRows(runner: Runner): Row[] {
 
 function homeRows(project: Project, run: Run | null, history: readonly Run[], logRows: number): Row[] {
   const rows = header(project)
-  const isBusy = isActive(run)
   if (project.state === 'ready') {
-    const start = (action: Action) => (isBusy ? {} : { action })
     const width = Math.max(5, ...project.workflows.map(workflow => workflow.name.length))
     const workflows: Row[] = project.workflows.map(workflow => {
       const missing = requiredInputs(workflow, project.workflows)
@@ -105,8 +103,8 @@ function homeRows(project: Project, run: Run | null, history: readonly Run[], lo
     rows.push(
       ...section('Workflows', workflows),
       ...section('Packages', [
-        { key: 'build', spans: [span('build', isBusy ? 'dim' : 'text'), span('  build all formats', 'dim')], ...start({ kind: 'build' }) },
-        { key: 'ci', spans: [span('ci   ', isBusy ? 'dim' : 'text'), span('  build and verify', 'dim')], ...start({ kind: 'ci' }) },
+        { key: 'build', spans: [span('build'), span('      choose formats, platforms and checks', 'dim')], action: { kind: 'open-build' } },
+        { key: 'artifacts', spans: [span('artifacts'), span('  inspect, verify or merge built packages', 'dim')], action: { kind: 'open-artifacts' } },
       ]),
       ...section('Timers', project.timers.map(timerRow)),
       ...section('Runners', project.runners.flatMap(runnerRows)),
@@ -125,6 +123,8 @@ function homeRows(project: Project, run: Run | null, history: readonly Run[], lo
 function pageRows(project: Project, run: Run | null, history: readonly Run[], view: PanelView, logRows: number): Row[] {
   const page = pageOf(view.page, project)
   if (page.kind === 'output') return outputRows(page)
+  if (page.kind === 'build' && project.state === 'ready') return buildRows(project, page.draft, view.cwd, isActive(run))
+  if (page.kind === 'artifacts' && project.state === 'ready') return artifactRows(project, page, view.cwd)
   if (page.kind === 'workflow' && project.state === 'ready') return workflowRows(project, page.draft, view.clean, isActive(run))
   const past = page.kind === 'run' ? history.find(({ id }) => id === page.id) : undefined
   return past === undefined ? homeRows(project, run, history, logRows) : pastRunRows(past, isActive(run))

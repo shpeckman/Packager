@@ -36,7 +36,7 @@ function registerCommands(on: On): void {
     text: (await stop($)) ? 'Stopping. Packager cleans up first.' : 'Nothing is running.',
   })).catch(passOn)
 
-  for (const name of ['run', 'build', 'ci'] as const) {
+  for (const name of ['run', 'build', 'ci', 'inspect', 'verify', 'merge'] as const) {
     on('command.run', { command: `packager:${name}` }, async ($, e, next) => {
       // Quoting is the shell's business: the markdown command handles it.
       if (NEEDS_SHELL.test(e.args)) return next(e)

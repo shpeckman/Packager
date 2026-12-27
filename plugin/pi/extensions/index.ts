@@ -1,6 +1,6 @@
 // Packager in pi: a panel, live runs, tools for the model and a check after manifest edits.
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
@@ -25,6 +25,15 @@ function card(text: string, theme: Theme): Box {
 	const box = new Box(1, 1, (line) => theme.bg("customMessageBg", line));
 	box.addChild(new Text(text, 0, 0));
 	return box;
+}
+
+/** The names of the files in a folder; none when the folder cannot be read. */
+function filesIn(folder: string): string[] {
+	try {
+		return readdirSync(folder);
+	} catch {
+		return [];
+	}
 }
 
 const answer = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: {}, isError });
@@ -93,6 +102,8 @@ export default function packager(pi: ExtensionAPI): void {
 			if ("problem" in started) context?.ui.notify(started.problem, "warning");
 		} else if (effect?.kind === "print") {
 			void printed(effect.args, view.cwd).then(act);
+		} else if (effect?.kind === "list") {
+			act({ kind: "listed", folder: effect.folder, files: filesIn(effect.folder) });
 		}
 		redraw?.();
 	}
@@ -194,7 +205,10 @@ export default function packager(pi: ExtensionAPI): void {
 				return true;
 			case "run":
 			case "build":
-			case "ci": {
+			case "ci":
+			case "inspect":
+			case "verify":
+			case "merge": {
 				const args = name === "run" && words.length === 0 ? ["run", "--list"] : [name, ...words];
 				if (isPrinting(args)) {
 					await print(args);

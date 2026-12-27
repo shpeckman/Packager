@@ -224,9 +224,9 @@ export const TOOLS: readonly ToolSpec[] = [
 /** Options that make Packager print something instead of running it. */
 const PRINTING: ReadonlySet<string> = new Set(['--list', '--dry-run', '--help', '-h', '--json'])
 
-/** Whether a command line only prints. */
+/** Whether a command line only prints its answer, so that it needs no live output. */
 export function isPrinting(args: readonly string[]): boolean {
-  return args.some(word => PRINTING.has(word))
+  return args.some(word => PRINTING.has(word)) || TOOLS.some(({ name, effect }) => name === args[0] && effect !== 'runs')
 }
 
 /** Matches text that only a shell reads correctly: quotes, variables and file patterns. */

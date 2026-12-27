@@ -105,7 +105,7 @@ describe("panel", () => {
 			{ kind: "open", workflow: "test" },
 			{ kind: "open", workflow: "release" },
 			{ kind: "open", workflow: "test" },
-			{ kind: "ci" },
+			{ kind: "open-artifacts" },
 		]);
 	});
 
@@ -202,7 +202,7 @@ describe("panel", () => {
 		panel.handleInput("\x1b[F");
 
 		expect(panel.render(WIDTH).length).toBeLessThanOrEqual(9);
-		expect(selected()).toContain("build and verify");
+		expect(selected()).toContain("inspect, verify or merge");
 	});
 
 	test("a long problem is wrapped, not cut", () => {
