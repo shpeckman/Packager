@@ -10,7 +10,7 @@ module Packager
     def self.install(project : String, packager : String) : String
       root = File.realpath(project)
       command = Process.quote_posix([packager, "hook", "pre-commit"])
-      file(root).install(command, "add this line to it: #{command} || exit $?")
+      file(root).install(command, "add this line near its top, before any exec or exit: #{command} || exit $?")
     end
 
     # Removes the installed hook from the repository of *project* and returns its path.

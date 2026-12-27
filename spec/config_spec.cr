@@ -94,6 +94,18 @@ describe "user configuration" do
     end
   end
 
+  it "uses the configured container for clean runs only" do
+    with_configured_project do |project|
+      project.configure("run: {container: example.invalid/image}")
+      log = File.join(project.root, "podman.log")
+      project.cli("run", "test", project.path)[0].should eq 0
+      project.cli("run", "test", project.path, "--clean", "--no-container")[0].should eq 0
+      File.exists?(log).should be_false
+      project.cli("run", "test", project.path, "--clean")
+      File.read(log).should contain "example.invalid/image"
+    end
+  end
+
   it "sets a configured status only where the remote supports it" do
     with_configured_project do |project|
       project.configure("run: {status: true}")

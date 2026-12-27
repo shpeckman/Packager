@@ -33,7 +33,7 @@ The hook runs the commands of `pre_commit` in the listed order before each commi
 
 The commands see the working files, which can differ from what is staged. Files that a command changes are not staged again.
 
-Packager does not replace a hook of another program. Add this line to such a hook instead:
+Packager does not replace a hook of another program. Add this line near the top of such a hook instead, before any `exec` or `exit`:
 
 ```sh
 packager hook pre-commit || exit $?
