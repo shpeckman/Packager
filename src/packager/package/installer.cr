@@ -137,7 +137,7 @@ module Packager
           printf '%s\n' "$program: a directory is in the place of a packaged file: $existing" >&2
           exit 1
         fi
-        if [ -e "$existing" ] && [ ! -d "$existing" ] && ! owned "$2"; then
+        if [ -e "$existing" ] && [ ! -d "$existing" ] && ! owned "$2" && ! packaged "$2"; then
           printf '  %s\n' "$existing" >> "$work/conflicts"
         fi
       }
@@ -167,6 +167,19 @@ module Packager
         [ -s "$work/receipt" ] && [ -f "$prefix/$1" ] || return 1
         sum=$(checksum "$prefix/$1") || return 1
         grep -Fxq -e "f $sum $1" "$work/receipt"
+      }
+
+      # Succeeds for a file that already has the packaged content, as after an
+      # interrupted installation. The payload is unpacked for the first such check.
+      packaged() {
+        [ -f "$prefix/$1" ] || return 1
+        if [ ! -d "$work/unpacked" ]; then
+          mkdir "$work/unpacked" || return 1
+          payload | tar -xzf - -C "$work/unpacked" 2>/dev/null || :
+        fi
+        sum=$(checksum "$prefix/$1") || return 1
+        expected=$(checksum "$work/unpacked/$1") || return 1
+        [ "$sum" = "$expected" ]
       }
 
       # Records the installed files. Files that only the previous version had stay recorded.
@@ -308,7 +321,7 @@ module Packager
             exit 1
           fi
           if ! extract; then
-            echo "$program: the installation in $prefix is incomplete; use --force to repeat it" >&2
+            echo "$program: the installation in $prefix is incomplete; run the installer again, with --force if it lists existing files" >&2
             exit 1
           fi
           if ! write_receipt; then

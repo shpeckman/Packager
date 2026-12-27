@@ -70,4 +70,18 @@ describe "installer upgrades" do
       Dir.children(elsewhere).should be_empty
     end
   end
+
+  it "repeats an interrupted upgrade" do
+    with_project do |root|
+      prefix = File.join(root, "prefix")
+      first = build_version(root, "1.0.0", {"bin/demo" => "one"})
+      run_package(first, prefix)[0].should eq(0)
+      second = build_version(root, "2.0.0", {"bin/demo" => "two"})
+      File.write(File.join(prefix, "bin/demo"), "two")
+
+      status, output = run_package(second, prefix)
+      status.should eq(0), output
+      File.read(File.join(prefix, "bin/demo")).should eq("two")
+    end
+  end
 end

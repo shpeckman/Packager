@@ -35,7 +35,7 @@ module Packager
       raise Error.new("project is not a directory: #{project}") unless File.directory?(@root)
       @config_path = config ? File.expand_path(config, @root) : ManifestFile.find(@root)
       unless File.file?(@config_path)
-        raise Error.new("manifest not found: #{@config_path}; run `packager init #{project}`")
+        raise NotFound.new("manifest not found: #{@config_path}; run `packager init #{project}`")
       end
       @manifest = ManifestFile.load(@config_path)
       @formats = formats || @manifest.formats

@@ -219,6 +219,22 @@ describe "push rules hook" do
       end
     end
   end
+
+  it "runs nothing for a commit without a manifest" do
+    with_project do |root|
+      project, remote, _ = rules_project(root)
+      File.delete(File.join(project, "packager.yml"))
+      commit = commit_all(project)
+      lines = "HEAD #{commit} refs/heads/main #{"0" * 40}\n"
+
+      status, errors = pre_push(root, project, remote, lines)
+      status.should eq(0), errors
+      errors.should contain("has no manifest")
+      recorded(root).should be_empty
+
+      pre_push(root, project, remote, lines, "test")[0].should eq(1)
+    end
+  end
 end
 
 describe "inputs and results of pushed workflows" do

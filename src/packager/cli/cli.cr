@@ -946,6 +946,10 @@ module Packager
             end
             background << update unless name || pushed_workflows(manifest, update.ref, :after).empty?
           end
+        rescue ex : NotFound
+          # A commit without the manifest has no push rules.
+          raise ex if name
+          @stderr.puts "packager: no workflows for #{update.ref}: #{update.commit[0, 12]} has no manifest"
         end
       end
 

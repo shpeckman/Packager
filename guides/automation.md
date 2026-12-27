@@ -35,7 +35,7 @@ packager hook install --rules
 - `workflows` run in the listed order, each in a clean checkout of the pushed commit.
 - `phase: before`, the default, runs them before the push and stops it on failure. `phase: after` runs them in the background once the ref has reached the remote. Their output goes to `packager-push.log` in the Git directory.
 - After-push workflows are not run when the ref does not reach the remote within ten minutes.
-- The rules are read from the manifest of each pushed commit. Deleted refs run nothing.
+- The rules are read from the manifest of each pushed commit. Deleted refs and commits without a manifest run nothing.
 - Steps read the full ref name from `PACKAGER_REF`. A commit pushed under two matching refs runs the workflow once for each.
 - `--input NAME=VALUE` reaches the workflows that declare the input.
 
