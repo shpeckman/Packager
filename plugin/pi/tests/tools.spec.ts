@@ -66,6 +66,8 @@ describe("required inputs", () => {
 			workflows: [workflow("a", [], { x: value, o: { description: "Greeting", default: "hi" } })],
 			timers: [],
 			runners: [],
+			hook: null,
+			unset: [],
 			problem: "",
 		});
 		expect(text).toContain("input x (required)");

@@ -51,9 +51,22 @@ export type Runner = {
 }
 
 /**
+ * What `packager hook show --json` prints for an installed push hook. `changed` marks a hook of
+ * Packager that was edited by hand, `foreign` one that Packager did not write. The workflow and
+ * the project are known only for `packager`; without a workflow the hook follows the push rules.
+ */
+export type Hook = {
+  path: string
+  origin: 'packager' | 'changed' | 'foreign'
+  workflow: string | null
+  project: string | null
+}
+
+/**
  * A folder as Packager sees it. `unavailable` means that the binary is missing or too old,
  * `broken` that the manifest is invalid. `problem` in `ready` tells why timers or runners
- * could not be listed, and is empty otherwise.
+ * could not be listed, and is empty otherwise. `hook` is null without a push hook and `unknown`
+ * when it could not be read. `unset` names the secrets that the session's environment lacks.
  */
 export type Project =
   | { state: 'none' }
@@ -65,6 +78,8 @@ export type Project =
       workflows: Workflow[]
       timers: Timer[]
       runners: Runner[]
+      hook: Hook | 'unknown' | null
+      unset: string[]
       problem: string
     }
 

@@ -1,10 +1,25 @@
 import type { EngineInterface } from 'claude-code'
 
 import { BINARY } from '../../shared/packager'
-import type { Output } from '../../shared/packager'
+import type { Host, Output } from '../../shared/packager'
+
+// Prints the names among its arguments that are unset or empty. The values stay in that process.
+const UNSET = 'for name; do [ -n "$(printenv "$name")" ] || printf "%s\\n" "$name"; done'
 
 /** Runs a packager command that only reads, to its end. */
 export async function cli($: EngineInterface, args: readonly string[], cwd?: string): Promise<Output> {
   const { exitCode, stdout, stderr } = await $.process.run([BINARY, ...args], cwd === undefined ? {} : { cwd })
   return { exitCode, stdout, stderr }
+}
+
+/** Returns what reading a project needs from the session. */
+export function host($: EngineInterface): Host {
+  return {
+    exec: args => cli($, args),
+    unset: async names => {
+      if (names.length === 0) return []
+      const { stdout } = await $.process.run(['sh', '-c', UNSET, 'sh', ...names], {})
+      return stdout.split('\n').filter(name => name !== '')
+    },
+  }
 }

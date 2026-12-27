@@ -69,7 +69,7 @@ export default function packager(pi: ExtensionAPI): void {
 	async function refresh(): Promise<void> {
 		const { cwd } = view;
 		const turn = ++reads;
-		const next = await readProject((args) => read(args, cwd), cwd);
+		const next = await readProject({ exec: (args) => read(args, cwd), unset: async (names) => names.filter((name) => !process.env[name]) }, cwd);
 		if (turn !== reads || ended.signal.aborted) return;
 		project = next;
 		redraw?.();

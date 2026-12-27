@@ -6,14 +6,14 @@ import type { EngineInterface } from 'claude-code'
 
 import { readProject } from '../../shared/packager'
 import type { PanelView, Project, Run } from '../types'
-import { cli } from './cli'
+import { host } from './cli'
 
 export const PANE = 'packager'
 
 const NO_PROJECT: Project = { state: 'none' }
 const NO_VIEW: PanelView = { cwd: '', clean: false }
 
-const PROJECT = atom({ plugin: 'packager', key: 'project' } as const, NO_PROJECT, { shape: 'project-2' })
+const PROJECT = atom({ plugin: 'packager', key: 'project' } as const, NO_PROJECT, { shape: 'project-3' })
 const RUN = atom({ plugin: 'packager', key: 'run' } as const, null as Run | null, { shape: 'run-1' })
 const VIEW = atom({ plugin: 'packager', key: 'view' } as const, NO_VIEW, { shape: 'view-1' })
 
@@ -49,7 +49,7 @@ export async function folder($: EngineInterface): Promise<string> {
 
 /** Reads the project again and shows it. */
 export async function refresh($: EngineInterface): Promise<Project> {
-  const project = await readProject(args => cli($, args), await folder($))
+  const project = await readProject(host($), await folder($))
   await update($, PROJECT, () => project)
   return project
 }

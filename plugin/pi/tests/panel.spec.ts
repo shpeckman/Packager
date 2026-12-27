@@ -43,6 +43,8 @@ const PROJECT: Project = {
 	],
 	timers: [],
 	runners: [],
+	hook: null,
+	unset: [],
 	problem: "",
 };
 
