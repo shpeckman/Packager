@@ -32,6 +32,7 @@ pi install ./plugin
 - After each edit of `packager.json` or `packager.yml` the manifest is checked, and the agent is told about an error.
 - One run is active at a time in a session. The end of the session stops it. In Claude Code, `/clear` keeps it going and in the panel.
 - Nothing starts by itself. The agent is told to install push hooks, timers, and runners, and to use `--status`, only when you ask for it.
+- In Claude Code, commands such as `/packager:panel` wait until Claude has finished its turn. `/packager-panel` and `/packager-stop`, with a hyphen, do the same as `/packager:panel` and `/packager:stop` but run at once while Claude works.
 
 ## Panel
 

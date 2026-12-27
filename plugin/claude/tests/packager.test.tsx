@@ -37,7 +37,7 @@ const typed = (name: string, args = '') => ({
 }) as const
 
 type Piece = { stream: 'stdout' | 'stderr'; text: string } | { exit: { code: number | null; signal: string | null } }
-type Setup = { isPlaced?: boolean; checkError?: string; isMissing?: boolean; pieces?: Piece[]; workflows?: object[] }
+type Setup = { isPlaced?: boolean; checkError?: string; isMissing?: boolean; isNameTaken?: boolean; pieces?: Piece[]; workflows?: object[] }
 
 // `publish` cannot start without a value; `ship` needs it, `greet` has a default.
 const WITH_INPUTS = [
@@ -47,7 +47,7 @@ const WITH_INPUTS = [
 ]
 
 // Answers the engine beneath the plugin. A run gives `pieces`, then waits for a signal.
-function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, pieces = [], workflows = WORKFLOWS }: Setup = {}) {
+function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, isNameTaken = false, pieces = [], workflows = WORKFLOWS }: Setup = {}) {
   const answers: Record<string, unknown> = { check: MANIFEST, run: workflows, hook: null }
   const clock = mock.clock(on)
   const ran: string[][] = []
@@ -55,6 +55,7 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
   const signals: string[] = []
   const toasts: string[] = []
   const tools: string[] = []
+  const commands: object[] = []
   const open: string[] = []
   const queue = [...pieces]
   let release: (() => void) | undefined
@@ -67,6 +68,11 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.cwd', () => ({ value: '/w' }))
+  on('command.register', (_, e) => {
+    if (isNameTaken) return { deny: 'the name is taken' }
+    commands.push({ name: e.name, immediate: e.immediate })
+    return { value: { command: e.name } } as never
+  })
   on('tool.register', (_, e) => {
     tools.push(`${e.name}${e.runsCode === true ? ' runs code' : ''}${e.isReadOnly === true ? ' reads' : ''}`)
     return { value: undefined } as never
@@ -123,7 +129,7 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
   })
   on('tool.call', () => ({ result: {} }))
   on('command.run', () => ({ text: 'markdown command' }))
-  return { answers, clock, ran, opened, signals, toasts, tools, open }
+  return { answers, clock, commands, ran, opened, signals, toasts, tools, open }
 }
 
 test('/packager:panel opens a pane with the manifest and workflows, and closes it again', async ($, on) => {
@@ -143,6 +149,28 @@ test('/packager:panel opens a pane with the manifest and workflows, and closes i
 test('/packager:panel answers with text where no pane can be shown', async ($, on) => {
   engine(on, { isPlaced: false })
   expect((await $.command.run(typed('panel'))).text).toMatch(/demo 1\.2\.3[\s\S]*workflow test/)
+})
+
+test('/packager-panel and /packager-stop are registered to run while Claude works', async ($, on) => {
+  const { commands, open } = engine(on)
+  await $.session.start({ source: 'startup', cwd: '/w' } as never)
+  expect(commands).toEqual([
+    { name: 'packager-panel', immediate: true },
+    { name: 'packager-stop', immediate: true },
+  ])
+
+  const panel = { ...typed('panel'), command: 'packager-panel' }
+  expect((await $.command.run(panel)).text).toMatch(/opened/)
+  expect(open).toHaveLength(1)
+  expect((await $.command.run(panel)).text).toMatch(/closed/)
+  expect((await $.command.run({ ...typed('stop'), command: 'packager-stop' })).text).toMatch(/Nothing/)
+})
+
+test('a taken command name does not keep the session from starting', async ($, on) => {
+  const { toasts, tools } = engine(on, { isNameTaken: true })
+  await $.session.start({ source: 'startup', cwd: '/w' } as never)
+  expect(toasts.filter(toast => /packager-(panel|stop) is not available/.test(toast))).toHaveLength(2)
+  expect(tools.length).toBeGreaterThan(0)
 })
 
 test('/packager:check tells that the binary is missing', async ($, on) => {

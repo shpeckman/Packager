@@ -84,15 +84,16 @@ async function artifactsIn($: EngineInterface, folder: string): Promise<Artifact
 }
 
 /** Opens the panel, or closes it when it is open. Answers with text where no panel can be shown. */
-async function toggle($: EngineInterface): Promise<string> {
+export async function toggle($: EngineInterface): Promise<string> {
   if ((await $.ui.panes()).some(pane => pane.id === PANE)) {
     await $.ui.close({ id: PANE })
     return 'Packager panel closed.'
   }
   await showAgain($)
   await showHome($)
-  const project = await refresh($)
+  // Open on the last known project: reading it again takes a moment, and redraws the pane.
   const { isPlaced } = await $.ui.open({ id: PANE, title: 'Packager', focus: true, columns: 76, rows: 24 })
+  const project = await refresh($)
   if (isPlaced) return 'Packager panel opened.'
   await $.ui.close({ id: PANE })
   return describe(project)

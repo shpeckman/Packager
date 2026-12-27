@@ -10,6 +10,7 @@ packager: build, test and package the project from its manifest
 PROJECT
   /packager:panel            open or close the panel: workflows, builds, artifacts,
                              timers, runners, push hook and the last runs
+  /packager-panel            the same, at once while Claude works
   /packager:check            validate the manifest and list what it defines
   /packager:init [PROJECT]   create a manifest that fits the project
 
@@ -20,6 +21,7 @@ RUNS (one at a time, output in the panel)
   /packager:build            build all formats
   /packager:ci               build and verify
   /packager:stop             stop the active run
+  /packager-stop             the same, at once while Claude works
 
 PACKAGES
   /packager:inspect FILE     show the contents of a built package
