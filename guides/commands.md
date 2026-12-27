@@ -54,6 +54,7 @@ packager hook uninstall
 packager hook install --pre-commit
 packager hook uninstall --pre-commit
 packager hook show --json
+packager hook show --pre-commit --json
 packager timer install test --schedule daily
 packager timer list
 packager timer uninstall test
@@ -69,6 +70,7 @@ Export the manifest schema:
 ```sh
 packager schema --output packager.schema.json
 packager config
+packager config --json
 packager config --schema
 ```
 

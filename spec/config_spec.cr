@@ -188,9 +188,9 @@ describe "pre-commit hook" do
       File.write(program, "#!/bin/sh\necho \"$*\" > '#{seen}'\ngit diff --cached --name-only >> '#{seen}'\n")
       File.chmod(program, 0o755)
       Packager::PreCommitHook.install(project.path, program)
-      [["--all"], ["README.md"]].each_with_index do |arguments, index|
+      ["--all", "README.md"].each_with_index do |arguments, index|
         File.write(File.join(project.path, "README.md"), "change #{index}\n")
-        git(project.path, "commit", "--quiet", "--message", "change", *{arguments[0]})
+        git(project.path, "commit", "--quiet", "--message", "change", arguments)
         File.read(seen).should eq "hook pre-commit\nREADME.md\n"
       end
     end
@@ -217,6 +217,50 @@ describe "pre-commit hook" do
       errors.should contain "hook pre-commit || exit $?"
       project.cli("hook", "uninstall", "--pre-commit", project.path)[0].should_not eq 0
       File.read(project.hook("pre-commit")).should eq foreign
+    end
+  end
+end
+
+describe "user configuration as JSON" do
+  it "prints the built-in defaults without a file" do
+    with_configured_project do |project|
+      File.delete?(project.config_path)
+      status, output, error = project.cli("config", "--json")
+      error.should be_empty
+      status.should eq(0)
+      config = JSON.parse(output)
+      config["path"].should eq(project.config_path.to_s)
+      config["exists"].should eq(false)
+      config["run"].should eq(JSON.parse(%({"jobs": 1, "container": null, "status": false})))
+      config["runner"]["interval"].should eq(60)
+      config["init"]["formats"].should eq(JSON.parse(%(["tar.gz", "zip", "run"])))
+      config["pre_commit"].should eq(JSON.parse("[]"))
+    end
+  end
+
+  it "prints the configured values, the interval in seconds" do
+    with_configured_project do |project|
+      project.configure("run: {jobs: 4, status: true}\nrunner: {interval: 5m}\npre_commit: [[make, format]]\n")
+      status, output, _ = project.cli("config", "--json")
+      status.should eq(0)
+      config = JSON.parse(output)
+      config["exists"].should eq(true)
+      config["run"].should eq(JSON.parse(%({"jobs": 4, "container": null, "status": true})))
+      config["runner"]["interval"].should eq(300)
+      config["pre_commit"].should eq(JSON.parse(%([["make", "format"]])))
+    end
+  end
+
+  it "tells who wrote the pre-commit hook and leaves the push hook output alone" do
+    with_configured_project do |project|
+      show = -> { JSON.parse(project.cli("hook", "show", project.path.to_s, "--pre-commit", "--json")[1]) }
+      show.call.raw.should be_nil
+      project.cli("hook", "install", "--pre-commit", project.path.to_s)[0].should eq(0)
+      show.call["origin"].should eq("packager")
+      show.call["path"].as_s.should end_with("hooks/pre-commit")
+      JSON.parse(project.cli("hook", "show", project.path.to_s, "--json")[1]).raw.should be_nil
+      File.write(project.hook("pre-commit"), "#!/bin/sh\nexit 0\n")
+      show.call["origin"].should eq("foreign")
     end
   end
 end

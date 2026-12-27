@@ -17,7 +17,7 @@ module Packager
       packager hook install --rules [PROJECT] [--input NAME=VALUE]... [--config PATH] [--jobs N] [--container IMAGE | --no-container] [--[no-]status]
       packager hook install --pre-commit [PROJECT]
       packager hook uninstall [--pre-commit] [PROJECT]
-      packager hook show [PROJECT] [--json]
+      packager hook show [PROJECT] [--pre-commit] [--json]
       packager timer install NAME [PROJECT] --schedule WHEN [--input NAME=VALUE]... [--config PATH] [--clean] [--revision REV] [--jobs N] [--container IMAGE | --no-container] [--[no-]status] [--no-user-config]
       packager timer uninstall NAME [PROJECT]
       packager timer list [--json]
@@ -25,7 +25,7 @@ module Packager
       packager runner uninstall NAME [PROJECT]
       packager runner list [--json]
       packager schema [--output PATH]
-      packager config [--schema]
+      packager config [--json | --schema]
       packager skill
       packager inspect ARTIFACT [--json]
       packager verify ARTIFACT... [--require-checksum]
@@ -687,7 +687,7 @@ module Packager
         @stdout.puts "       packager hook install --rules [PROJECT] [OPTIONS]"
         @stdout.puts "       packager hook install --pre-commit [PROJECT]"
         @stdout.puts "       packager hook uninstall [--pre-commit] [PROJECT]"
-        @stdout.puts "       packager hook show [PROJECT] [--json]"
+        @stdout.puts "       packager hook show [PROJECT] [--pre-commit] [--json]"
       else
         raise Error.new("unknown hook command #{action.inspect}; use packager hook install, uninstall or show")
       end
@@ -792,8 +792,10 @@ module Packager
     private def show_hook(args : Array(String)) : Nil
       json = false
       help = false
+      pre_commit = false
       parser = OptionParser.new do |options|
         options.banner = "Usage: packager hook show [PROJECT] [options]"
+        options.on("--pre-commit", "Show only the pre-commit hook") { pre_commit = true }
         options.on("--json", "Write machine-readable JSON") { json = true }
         options.on("-h", "--help", "Show this help") { help = true }
       end
@@ -801,9 +803,12 @@ module Packager
       return @stdout.puts(parser) if help
       raise Error.new("hook show accepts at most one project directory") if args.size > 1
 
-      hook = PushHook.installed(args[0]? || ".")
+      project = args[0]? || "."
+      installed = PreCommitHook.installed(project) if pre_commit || !json
+      return @stdout.puts(pre_commit_json(installed)) if json && pre_commit
+      hook = PushHook.installed(project) unless pre_commit
       return @stdout.puts(hook_json(hook)) if json
-      if installed = PreCommitHook.installed(args[0]? || ".")
+      if installed
         path, origin = installed
         @stdout.puts(path)
         case origin
@@ -811,6 +816,10 @@ module Packager
         in .changed?  then @stdout.puts("  note      the hook was changed after its installation")
         in .foreign?  then @stdout.puts("  note      the hook was not installed by Packager")
         end
+      end
+      if pre_commit
+        @stdout.puts("no pre-commit hook is installed") unless installed
+        return
       end
       return @stdout.puts("no push hook is installed") unless hook
       @stdout.puts(hook.path)
@@ -823,6 +832,11 @@ module Packager
       in .foreign?
         @stdout.puts("  note      the hook was not installed by Packager")
       end
+    end
+
+    private def pre_commit_json(installed : {String, HookFile::Origin}?) : String
+      return "null" unless installed
+      {path: installed[0], origin: installed[1].to_s.downcase}.to_pretty_json
     end
 
     private def hook_json(hook : PushHook::Installed?) : String
@@ -1206,9 +1220,11 @@ module Packager
 
     private def config(args : Array(String)) : Nil
       help = false
+      json = false
       schema = false
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager config [--schema]"
+        options.banner = "Usage: packager config [--json | --schema]"
+        options.on("--json", "Write the values in effect as JSON") { json = true }
         options.on("--schema", "Print the JSON Schema of the user configuration") { schema = true }
         options.on("-h", "--help", "Show this help") { help = true }
       end
@@ -1218,6 +1234,7 @@ module Packager
       return @stdout.puts(ConfigSchema.document.to_pretty_json) if schema
 
       config = Config.load
+      return @stdout.puts(config_json(config)) if json
       note = " (not present, defaults apply)" unless File.exists?(Config.path)
       @stdout.puts("#{Config.path}#{note}")
       commands = config.pre_commit.map { |command| Process.quote(command) }
@@ -1229,6 +1246,21 @@ module Packager
         "init.formats"    => (config.init.formats || Builder::FORMATS).join(", "),
         "pre_commit"      => commands.empty? ? "none" : commands.join("\n" + " " * 19),
       }.each { |field, value| @stdout.puts("  #{field.ljust(15)}  #{value}") }
+    end
+
+    private def config_json(config : Config) : String
+      {
+        path:   Config.path,
+        exists: File.exists?(Config.path),
+        run:    {
+          jobs:      config.run.jobs || 1,
+          container: config.run.container,
+          status:    config.run.status || false,
+        },
+        runner:     {interval: (config.runner.interval || Runner::DEFAULT_INTERVAL).total_seconds.to_i},
+        init:       {formats: config.init.formats || Builder::FORMATS},
+        pre_commit: config.pre_commit,
+      }.to_pretty_json
     end
 
     private def schema(args : Array(String)) : Nil

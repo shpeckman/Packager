@@ -8,4 +8,7 @@ packager check
 packager run --list
 packager timer list
 packager runner list
+packager hook show
+packager hook show --pre-commit
+packager config
 ```

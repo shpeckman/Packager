@@ -16,7 +16,7 @@ pre_commit:               # commands of the pre-commit hook
   - [git, diff, --check]
 ```
 
-Options on the command line win over the file, and the file wins over the built-in defaults. `packager config` shows the path and the values in effect, `packager config --schema` prints a JSON Schema for editors. Settings that change the contents of a package belong in the [manifest](manifest.md).
+Options on the command line win over the file, and the file wins over the built-in defaults. `packager config` shows the path and the values in effect (`--json` for scripts), `packager config --schema` prints a JSON Schema for editors. Settings that change the contents of a package belong in the [manifest](manifest.md).
 
 - `container` and `status` apply only to runs of a commit, such as `--clean`, push hooks, and runners. `status` is skipped when the remote is not on GitHub or GitLab. A status is visible to others.
 - `--no-container` and `--no-status` turn the configured values off, `--jobs 1` runs one workflow at a time, and `--no-user-config` ignores the file for a run.

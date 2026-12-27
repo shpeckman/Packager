@@ -62,11 +62,29 @@ export type Hook = {
   project: string | null
 }
 
+/** What `packager hook show --pre-commit --json` prints for an installed pre-commit hook. */
+export type PreCommitHook = Pick<Hook, 'path' | 'origin'>
+
+/**
+ * What `packager config --json` prints: the values in effect, defaults included. `exists` tells
+ * whether the user has the file, `interval` is in seconds.
+ */
+export type UserConfig = {
+  path: string
+  exists: boolean
+  run: { jobs: number; container: string | null; status: boolean }
+  runner: { interval: number }
+  init: { formats: string[] }
+  pre_commit: string[][]
+}
+
 /**
  * A folder as Packager sees it. `unavailable` means that the binary is missing or too old,
  * `broken` that the manifest is invalid. `problem` in `ready` tells why timers or runners
  * could not be listed, and is empty otherwise. `hook` is null without a push hook and `unknown`
- * when it could not be read. `unset` names the secrets that the session's environment lacks.
+ * when it could not be read, and so is `preCommit`. `config` holds a `problem` when the user's
+ * file is invalid, and is `unknown` for a packager without user configuration.
+ * `unset` names the secrets that the session's environment lacks.
  * `suggestions` are workflows the manifest could get.
  */
 export type Project =
@@ -80,6 +98,8 @@ export type Project =
       timers: Timer[]
       runners: Runner[]
       hook: Hook | 'unknown' | null
+      preCommit: PreCommitHook | 'unknown' | null
+      config: UserConfig | { problem: string } | 'unknown'
       unset: string[]
       suggestions: Suggestion[]
       problem: string

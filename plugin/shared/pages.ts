@@ -5,7 +5,7 @@ import type { Failure } from './failures'
 import type { Artifact, BuildDraft, PanelPage, PanelView, Project, Run, RunDraft, Workflow } from '../claude/types'
 import { artifactNote } from './artifacts'
 import { installArgs, isAutomation, type Installation } from './automation'
-import { folderOf, planOf, requiredInputs, secretsOf } from './packager'
+import { folderOf, planOf, requiredInputs, secretsOf, type Ready } from './packager'
 import { endedRows, runSpans, section, span } from './rows'
 import type { Action, Choice, FieldRef, Row, RunOption } from './rows'
 import { suggestionPrompt, suggestionTitle } from './suggestions'
@@ -15,7 +15,6 @@ const [RUN, BUILD, INSPECT, VERIFY, MERGE] = ['run', 'build', 'inspect', 'verify
   name => TOOLS.find(tool => tool.name === name)!,
 ) as [ToolSpec, ToolSpec, ToolSpec, ToolSpec, ToolSpec]
 
-type Ready = Extract<Project, { state: 'ready' }>
 type OutputPage = Extract<PanelPage, { kind: 'output' }>
 
 /** What the host does after an action. `print` runs a short command and answers with a `printed` event. */

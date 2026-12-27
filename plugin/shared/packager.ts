@@ -1,10 +1,13 @@
 // Reads a project through the packager binary. Each host passes its own way to start a
 // process; the data types live in the Claude mod's state contract, which may import nothing.
 
-import type { Hook, Manifest, Project, Runner, Timer, Workflow } from '../claude/types'
+import type { Hook, Manifest, PreCommitHook, Project, Runner, Timer, UserConfig, Workflow } from '../claude/types'
 import { suggest } from './suggestions'
 
-export type { Hook, Manifest, Project, Runner, Timer, Workflow } from '../claude/types'
+export type { Hook, Manifest, PreCommitHook, Project, Runner, Timer, UserConfig, Workflow } from '../claude/types'
+
+/** A project whose manifest was read. */
+export type Ready = Extract<Project, { state: 'ready' }>
 
 export const BINARY = 'packager'
 
@@ -74,11 +77,13 @@ export async function readProject(host: Host, folder: string): Promise<Project> 
   try {
     const manifest = JSON.parse(check.stdout) as Manifest
     const root = folderOf(manifest.path)
-    const [workflows, timers, runners, hook] = await Promise.allSettled([
+    const [workflows, timers, runners, hook, preCommit, config] = await Promise.allSettled([
       json<Workflow[]>(exec, ['run', '--list', '--json', folder]),
       json<Timer[]>(exec, ['timer', 'list', '--json']),
       json<Runner[]>(exec, ['runner', 'list', '--json']),
       json<Hook | null>(exec, ['hook', 'show', folder, '--json']),
+      json<PreCommitHook | null>(exec, ['hook', 'show', folder, '--pre-commit', '--json']),
+      json<UserConfig>(exec, ['config', '--json']),
     ])
     if (workflows.status === 'rejected') throw workflows.reason
     const failed = [timers, runners].find(result => result.status === 'rejected')
@@ -91,6 +96,8 @@ export async function readProject(host: Host, folder: string): Promise<Project> 
       runners: runners.status === 'fulfilled' ? runners.value.filter(runner => runner.project === root) : [],
       // A packager without `hook show` fails here, which is no problem of the project.
       hook: hook.status === 'fulfilled' ? hook.value : 'unknown',
+      preCommit: preCommit.status === 'fulfilled' ? preCommit.value : 'unknown',
+      config: config.status === 'fulfilled' ? config.value : configProblem(messageOf(config.reason)),
       unset: await unsetSecrets(host, workflows.value),
       suggestions: suggest(workflows.value, await host.files(root).catch(() => [])),
       problem: failed === undefined ? '' : messageOf((failed as PromiseRejectedResult).reason),
@@ -98,6 +105,11 @@ export async function readProject(host: Host, folder: string): Promise<Project> 
   } catch (error) {
     return { state: 'broken', problem: messageOf(error) }
   }
+}
+
+// A packager without user configuration does not know the command, which is no problem either.
+function configProblem(problem: string): { problem: string } | 'unknown' {
+  return /configuration|config\.yml/.test(problem) ? { problem } : 'unknown'
 }
 
 export function messageOf(error: unknown): string {
@@ -127,10 +139,39 @@ export function secretsOf(workflow: Workflow, workflows: readonly Workflow[]): s
   return [...new Set(planOf(workflow, workflows).flatMap(({ secrets }) => secrets))]
 }
 
+const ORIGINS = { foreign: 'not written by packager', changed: 'changed by hand' } as const
+
+/** The user's pre-commit commands; none when the configuration cannot be read. */
+export function preCommitCommands(config: Ready['config']): readonly string[][] {
+  return config === 'unknown' || 'problem' in config ? [] : config.pre_commit
+}
+
+/**
+ * What the pre-commit hook does, in a few words. Null for another program's hook
+ * when the user has no commands that it could run.
+ */
+export function describePreCommit(hook: PreCommitHook, config: Ready['config']): string | null {
+  if (hook.origin === 'packager') return 'runs your pre_commit commands'
+  if (hook.origin === 'changed') return ORIGINS.changed
+  if (preCommitCommands(config).length === 0) return null
+  return 'owned by another program; it runs your commands if it calls `packager hook pre-commit || exit $?`'
+}
+
+/** The settings of the user's file, each in a few words. */
+export function describeConfig(config: UserConfig): string[] {
+  const { run, runner, init, pre_commit: commands } = config
+  return [
+    ...(run.jobs > 1 ? [`jobs ${run.jobs}`] : []),
+    ...(run.container === null ? [] : [`clean runs in ${run.container}`]),
+    ...(run.status ? ['clean runs set a commit status'] : []),
+    ...(config.exists ? [`runner interval ${runner.interval}s`, `init formats ${init.formats.join(' ')}`] : []),
+    ...commands.map(command => `pre-commit: ${command.join(' ')}`),
+  ]
+}
+
 /** What the push hook does, in a few words. */
 export function describeHook(hook: Hook, root: string): string {
-  if (hook.origin === 'foreign') return 'not written by packager'
-  if (hook.origin === 'changed') return 'changed by hand'
+  if (hook.origin !== 'packager') return ORIGINS[hook.origin]
   const what = hook.workflow === null ? 'follows the push rules' : `runs ${hook.workflow}`
   return hook.project === null || hook.project === root ? what : `${what} of ${hook.project}`
 }
@@ -149,7 +190,7 @@ export function describe(project: Project): string {
     case 'broken':
       return project.problem
     case 'ready': {
-      const { manifest, workflows, timers, runners, hook, unset, problem } = project
+      const { manifest, workflows, timers, runners, hook, preCommit, config, unset, problem } = project
       const lines = [`${manifest.name} ${manifest.version}`, `manifest: ${manifest.path}`]
       if (manifest.formats.length > 0) lines.push(`formats: ${manifest.formats.join(', ')}`)
       if (manifest.platforms.length > 0) lines.push(`platforms: ${manifest.platforms.join(', ')}`)
@@ -162,6 +203,12 @@ export function describe(project: Project): string {
         lines.push(`runner ${runner.workflow}: ${runner.remote} ${runner.branches.join(', ')}, ${runner.active ? 'active' : 'stopped'}`)
       }
       if (hook !== null && hook !== 'unknown') lines.push(`push hook: ${describeHook(hook, folderOf(manifest.path))}`)
+      const commit = preCommit === null || preCommit === 'unknown' ? null : describePreCommit(preCommit, config)
+      if (commit !== null) lines.push(`pre-commit hook: ${commit}`)
+      if (config !== 'unknown') {
+        const settings = 'problem' in config ? [config.problem] : describeConfig(config)
+        if (settings.length > 0) lines.push(`user configuration: ${settings.join(', ')}`)
+      }
       if (unset.length > 0) lines.push(`secrets not set in this session: ${unset.join(', ')}`)
       if (problem !== '') lines.push(`timers or runners could not be listed: ${problem}`)
       return lines.join('\n')

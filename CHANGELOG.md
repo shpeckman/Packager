@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.15.0] - 2026-12-27
+
+### Added
+
+- add user configuration and pre-commit commands
+- plugin: support user configuration and pre-commit hooks
+
 ## [0.14.1] - 2026-12-27
 
 ### Fixed

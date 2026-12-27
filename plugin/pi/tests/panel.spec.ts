@@ -45,6 +45,8 @@ const PROJECT: Project = {
 	timers: [],
 	runners: [],
 	hook: null,
+	preCommit: null,
+	config: "unknown",
 	unset: [], suggestions: [],
 	problem: "",
 };
@@ -322,6 +324,41 @@ describe("automation rows", () => {
 		expect(offers({ timers: [{ ...TIMER, changed: true }], runners: [{ ...RUNNER, changed: true }] })).toBe(0);
 		expect(offers({ hook: { ...HOOK, origin: "changed" } })).toBe(0);
 		expect(offers({ hook: { ...HOOK, origin: "foreign", workflow: null, project: null } })).toBe(0);
+	});
+
+	const CONFIG = {
+		path: "/c/config.yml", exists: true, run: { jobs: 4, container: null, status: false },
+		runner: { interval: 60 }, init: { formats: ["run"] }, pre_commit: [["make", "format"]],
+	};
+	const shown = (change: object) => open({ ...PROJECT, ...change } as Project).panel.render(WIDTH).join("\n");
+
+	test("a pre-commit hook is offered only when there are commands to run", () => {
+		expect(shown({ config: CONFIG })).toContain("install pre-commit hook");
+		expect(shown({ config: { ...CONFIG, pre_commit: [] } })).not.toContain("install pre-commit hook");
+	});
+
+	test("only packager's own pre-commit hook can be removed", () => {
+		const preCommit = { path: "/work/app/.git/hooks/pre-commit", origin: "packager" };
+		expect(offers({ config: CONFIG, preCommit })).toBe(1);
+		expect(offers({ config: CONFIG, preCommit: { ...preCommit, origin: "foreign" } })).toBe(0);
+		expect(offers({ config: CONFIG, preCommit: { ...preCommit, origin: "changed" } })).toBe(0);
+	});
+
+	test("another program's pre-commit hook is shown only when there are commands to run", () => {
+		const preCommit = { path: "/work/app/.git/hooks/pre-commit", origin: "foreign" };
+		expect(shown({ config: CONFIG, preCommit })).toContain("owned by another program");
+		expect(shown({ config: { ...CONFIG, pre_commit: [] }, preCommit })).not.toContain("owned by another program");
+	});
+
+	test("the user configuration shows its values or its problem", () => {
+		for (const value of ["jobs 4", "runner interval 60s", "init formats run"]) {
+			expect(shown({ config: CONFIG })).toContain(value);
+			if (value !== "jobs 4") expect(shown({ config: { ...CONFIG, exists: false } })).not.toContain(value);
+		}
+		const problem = "invalid configuration /c/config.yml:\n- /run/jbos is not allowed";
+		const lines = open({ ...PROJECT, config: { problem } } as Project).panel.render(WIDTH);
+		expect(lines.filter((line) => line.includes("\n"))).toEqual([]);
+		for (const part of problem.split("\n")) expect(lines.some((line) => line.includes(part))).toBe(true);
 	});
 
 	test("an unreadable hook offers neither install nor removal", () => {
