@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.14.0] - 2026-12-27
+
+### Added
+
+- expand the plugin panel and add hook show
+
 ## [0.13.0] - 2026-12-27
 
 ### Added

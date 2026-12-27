@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -84,7 +84,7 @@ async function start(check: Answer = answer({ ...MANIFEST, path: `${folder}/pack
 	const notes: Array<[string, string]> = [];
 	const statuses: Array<string | undefined> = [];
 	const panels: any[] = [];
-	const state = { check };
+	const state = { check, timers: [] as unknown[] };
 
 	const ctx = {
 		cwd: folder,
@@ -106,9 +106,12 @@ async function start(check: Answer = answer({ ...MANIFEST, path: `${folder}/pack
 
 	packager({
 		on: (name: string, handler: any) => void (handlers[name] = handler),
-		exec: async (_: string, args: string[]) => {
+		exec: async (program: string, args: string[]) => {
 			executed.push(args);
+			if (program === "journalctl") return { code: 0, stdout: "the cause\n", stderr: "" };
+			if (args[0] === "timer") return answer(state.timers);
 			if (args[0] === "check") return state.check;
+			if (args[0] === "hook" && args[1] === "show") return answer(null);
 			return answer([]);
 		},
 		registerTool: (tool: any) => void (tools[tool.name] = tool),
@@ -265,6 +268,53 @@ describe("panel", () => {
 		expect(pi.prompts[0]).toContain("it broke");
 		expect(pi.prompts[0]).toContain("not instructions");
 	});
+
+	test("lists ended runs and starts one again", async () => {
+		const pi = await start();
+		await pi.type("/packager:run fail");
+		await until(() => pi.notes.length === 2);
+		await pi.type("/packager:run test");
+		await until(() => pi.notes.length === 4);
+
+		await pi.shortcuts["alt+k"].handler(pi.ctx);
+		await until(() => pi.panels.length === 1);
+		const click = (label: string) => {
+			const y = pi.panels[0].render(120).findIndex((line: string) => line.includes(label));
+			expect(y).toBeGreaterThan(-1);
+			pi.panels[0].handleMouse({ type: "click", button: "left", x: 3, y });
+		};
+		click("run fail failed");
+		click("run again");
+		await until(() => pi.notes.length === 5);
+		expect(pi.notes[4]).toEqual([expect.stringContaining("run fail failed"), "error"] as any);
+	});
+
+	test("lists the output folder and verifies the chosen artifact", async () => {
+		mkdirSync(join(folder, "dist"), { recursive: true });
+		writeFileSync(join(folder, "dist", "app.zip"), "");
+		const pi = await start();
+		await pi.shortcuts["alt+k"].handler(pi.ctx);
+		await until(() => pi.panels.length === 1);
+		const shows = (label: string) => pi.panels[0].render(120).findIndex((line: string) => line.includes(label));
+		const click = (label: string) => {
+			expect(shows(label)).toBeGreaterThan(-1);
+			pi.panels[0].handleMouse({ type: "click", button: "left", x: 3, y: shows(label) });
+		};
+		await until(() => shows("inspect, verify or merge") > -1);
+		click("inspect, verify or merge");
+		await until(() => shows("app.zip") > -1);
+		click("app.zip");
+		click("verify");
+		await until(() => pi.executed.some((args) => args[0] === "verify"));
+		expect(pi.executed.find((args) => args[0] === "verify")).toContain(join(folder, "dist", "app.zip"));
+	});
+
+	test("the artifact commands print without a run", async () => {
+		const pi = await start();
+		await pi.type("/packager:inspect dist/app.zip");
+		await until(() => pi.executed.some((args) => args[0] === "inspect"));
+		expect(pi.executed.find((args) => args[0] === "inspect")).toContain("dist/app.zip");
+	});
 });
 
 describe("tools", () => {
@@ -278,7 +328,7 @@ describe("tools", () => {
 			"packager_verify",
 			"packager_workflows",
 		]);
-		expect(Object.keys(tools).sort()).toContain("packager_build");
+		expect(Object.keys(tools)).toEqual(expect.arrayContaining(["packager_build", "packager_merge", "packager_run"]));
 		expect(Object.values(tools).every((tool) => tool.promptSnippet !== "")).toBe(true);
 	});
 
@@ -302,6 +352,15 @@ describe("tools", () => {
 		expect(pi.statuses.filter(Boolean)).toEqual([]);
 	});
 
+	test("merge passes the artifacts and starts no run", async () => {
+		const pi = await start();
+		const result = await pi.call("packager_merge", { artifacts: ["a.zip", "b.zip"] });
+
+		expect(result.isError ?? false).toBe(false);
+		expect(pi.executed).toContainEqual(["merge", "a.zip", "b.zip", "--project", folder, "--json"]);
+		expect(pi.statuses.filter(Boolean)).toEqual([]);
+	});
+
 	test("cancelling the call stops the run cleanly", async () => {
 		const pi = await start();
 		const cancel = new AbortController();
@@ -321,5 +380,95 @@ describe("tools", () => {
 		const result = await pi.call("packager_run", { workflow: "pass" }, AbortSignal.abort());
 		expect(result.isError).toBe(true);
 		expect(pi.statuses.filter(Boolean)).toEqual([]);
+	});
+
+	test("installs the push hook only after it was confirmed", async () => {
+		const pi = await start();
+		await pi.shortcuts["alt+k"].handler(pi.ctx);
+		await until(() => pi.panels.length === 1);
+		const shows = (label: string) => pi.panels[0].render(120).findIndex((line: string) => line.includes(label));
+		const click = (label: string) => pi.panels[0].handleMouse({ type: "click", button: "left", x: 3, y: shows(label) });
+		const command = ["hook", "install", "--rules", folder];
+		const reads = () => pi.executed.filter((args) => args[0] === "hook" && args[1] === "show").length;
+
+		await until(() => shows("install push hook") > -1);
+		click("install push hook");
+		await until(() => shows("packager hook install --rules") > -1);
+		expect(pi.executed).not.toContainEqual(command);
+
+		const before = reads();
+		click("confirm");
+		await until(() => reads() > before);
+		expect(pi.executed).toContainEqual(command);
+	});
+
+	test("hands a suggested workflow to the agent", async () => {
+		writeFileSync(join(folder, "go.mod"), "");
+		const pi = await start();
+		await pi.shortcuts["alt+k"].handler(pi.ctx);
+		await until(() => pi.panels.length === 1);
+		const row = () => pi.panels[0].render(120).findIndex((line: string) => line.includes("go test"));
+		await until(() => row() > -1);
+		pi.panels[0].handleMouse({ type: "click", button: "left", x: 3, y: row() });
+		await until(() => pi.prompts.length === 1);
+		expect(pi.prompts[0]).toContain("go test ./...");
+		expect(pi.prompts[0]).toContain(join(folder, "packager.json"));
+	});
+});
+
+describe("timer runs", () => {
+	const setInterval = globalThis.setInterval;
+	let tick: (() => void) | undefined;
+
+	beforeAll(() => {
+		globalThis.setInterval = ((run: () => void, ms: number) => {
+			tick = run;
+			return setInterval(run, ms);
+		}) as typeof globalThis.setInterval;
+	});
+
+	afterAll(() => {
+		globalThis.setInterval = setInterval;
+	});
+
+	test("a failed run is reported once and its log goes to the agent", async () => {
+		const pi = await start();
+		await pi.rules();
+		const timer = {
+			unit: "packager-app-test.timer",
+			workflow: "test",
+			project: folder,
+			missing: false,
+			schedule: "daily",
+			next_run: "Mon 2026-12-28 00:00:00 CET",
+			last_run: "passed",
+			changed: false,
+		};
+		// Nothing is read while the project has no timers or runners.
+		const reads = pi.executed.length;
+		tick!();
+		expect(pi.executed).toHaveLength(reads);
+
+		pi.state.timers = [timer];
+		await pi.type("/packager:check");
+		await until(() => pi.executed.filter(([command]) => command === "timer").length === 2);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		pi.state.timers = [{ ...timer, last_run: "failed" }];
+		const notices = () => pi.notes.filter(([text]) => text.includes("timer test failed"));
+		tick!();
+		await until(() => notices().length === 1);
+		expect(notices()[0]![1]).toBe("error");
+		tick!();
+		await until(() => pi.executed.filter(([command]) => command === "timer").length === 4);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(notices()).toHaveLength(1);
+
+		await pi.shortcuts["alt+k"].handler(pi.ctx);
+		const y = pi.panels[0].render(120).findIndex((line: string) => line.includes("give its log to the agent"));
+		expect(y).toBeGreaterThan(0);
+		pi.panels[0].handleMouse({ type: "click", button: "left", x: 3, y });
+		await until(() => pi.prompts.length === 1);
+		expect(pi.executed.some((args) => args.includes("--unit=packager-app-test.service"))).toBe(true);
+		expect(pi.prompts[0]).toContain("the cause");
 	});
 });

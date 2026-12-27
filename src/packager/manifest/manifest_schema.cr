@@ -8,6 +8,7 @@ module Packager
     # Returns the draft 2020-12 schema for `packager.json`.
     def self.document : JSON::Any
       schema = JSON.parse(Manifest.json_schema.to_json)
+      refuse_null_defaults(schema, Manifest)
       root = schema.as_h
       root["$schema"] = JSON::Any.new(DIALECT)
       root["title"] = JSON::Any.new("Packager manifest")
@@ -28,13 +29,11 @@ module Packager
 
       dependencies = properties["dependencies"].as_h
       dependencies["additionalProperties"] = JSON::Any.new(false)
-      dependencies.delete("required")
       mapping = dependencies["properties"].as_h["files"].as_h["items"].as_h
       mapping["additionalProperties"] = JSON::Any.new(false)
 
       actions = properties["actions"].as_h
       actions["additionalProperties"] = JSON::Any.new(false)
-      actions.delete("required")
       actions["properties"].as_h.each_value do |commands|
         constrain_command(commands.as_h["items"])
       end
@@ -44,13 +43,57 @@ module Packager
 
       installer = properties["installer"].as_h
       installer["additionalProperties"] = JSON::Any.new(false)
-      installer.delete("required")
       schema
     end
 
-    # Returns all schema violations in *document*.
+    # Returns all schema violations in *document*. Leaves the form of `repository`
+    # to `Manifest#validate!`.
     def self.validate(document : JSON::Any) : Array(JSON::Schema::Error)
-      JSON::Schema::Validator.new(document()).validate(document)
+      schema = document()
+      # `ReleaseHost.parse` names the accepted forms, a violated pattern only quotes itself.
+      value_option(schema["properties"]["repository"]).as_h.delete("pattern")
+      JSON::Schema::Validator.new(schema).validate(document)
+    end
+
+    # The generator lets every property with a default value be null, as `from_json` does.
+    # A manifest may only use null where the type is nilable; anywhere else it is a mistake,
+    # and the plain schema gives a more precise error than an `anyOf`.
+    private def self.refuse_null_defaults(schema : JSON::Any, type : T.class) : Nil forall T
+      {% if T <= Array %}
+        refuse_null_defaults(schema["items"], {{T.type_vars[0]}})
+      {% elsif T <= Hash %}
+        refuse_null_defaults(schema["additionalProperties"], {{T.type_vars[1]}})
+      {% elsif T.ancestors.includes?(JSON::Serializable) %}
+        properties = schema["properties"].as_h
+        {% for ivar in T.instance_vars %}
+          {% field = ivar.annotation(JSON::Field) %}
+          {% unless field && (field[:ignore] || field[:ignore_deserialize]) %}
+            {% key = ((field && field[:key]) || ivar).id.stringify %}
+            {% if ivar.type.nilable? %}
+              {% members = ivar.type.union_types.reject { |member| member == Nil } %}
+              {% if members.size == 1 %}
+                refuse_null_defaults(value_option(properties[{{key}}]), {{members[0]}})
+              {% end %}
+            {% else %}
+              {% if ivar.has_default_value? %}
+                properties[{{key}}] = without_null(properties[{{key}}])
+              {% end %}
+              refuse_null_defaults(properties[{{key}}], {{ivar.type}})
+            {% end %}
+          {% end %}
+        {% end %}
+      {% end %}
+    end
+
+    # Returns the option of a nullable *schema* that describes its value.
+    private def self.value_option(schema : JSON::Any) : JSON::Any
+      schema["anyOf"].as_a.find! { |option| option["type"]? != "null" }
+    end
+
+    private def self.without_null(schema : JSON::Any) : JSON::Any
+      plain = value_option(schema).as_h
+      schema.as_h.each { |keyword, value| plain[keyword] = value unless keyword == "anyOf" }
+      JSON::Any.new(plain)
     end
 
     private VARIABLE_NAME = "^(?!#{Workflow::RESERVED_PREFIX})[^=]+$"
@@ -85,7 +128,6 @@ module Packager
       inputs["propertyNames"] = JSON.parse({pattern: "^[A-Za-z_][A-Za-z0-9_-]*$"}.to_json)
       input = inputs["additionalProperties"].as_h
       input["additionalProperties"] = JSON::Any.new(false)
-      input.delete("required")
       constrain_cache(workflow["properties"]["cache"])
       steps = workflow["properties"]["steps"].as_h
       steps["minItems"] = JSON::Any.new(1_i64)
@@ -98,8 +140,7 @@ module Packager
     end
 
     private def self.constrain_cache(schema : JSON::Any) : Nil
-      # The field is optional, so the generator also allows null.
-      cache = schema["anyOf"].as_a.find! { |option| option["properties"]? }.as_h
+      cache = value_option(schema).as_h
       cache["additionalProperties"] = JSON::Any.new(false)
       {"directories", "key"}.each do |name|
         paths = cache["properties"][name]

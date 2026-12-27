@@ -1,54 +1,23 @@
 // What the panel shows, as rows of toned text. Both hosts only draw the rows and carry out
 // the action of the one that is pressed.
 
-import type { PanelView, Project, Run, Runner, Timer } from '../claude/types'
-import { duration, isActive } from './run'
+import type { PanelView, Project, Run, Runner, Suggestion, Timer } from '../claude/types'
+import { installRules, uninstallArgs } from './automation'
+import { type Failure, runnerFailure, timerFailure } from './failures'
+import { describeHook, folderOf, requiredInputs } from './packager'
+import { artifactRows, buildRows, confirmRows, outputRows, pageOf, pastRunRows, workflowRows } from './pages'
+import { endedRows, runSpans, section, span } from './rows'
+import type { Action, Row } from './rows'
+import { isActive } from './run'
+import { suggestionTitle } from './suggestions'
 
 export type { PanelView } from '../claude/types'
+export { reduce } from './pages'
+export type { PanelEffect, PanelEvent } from './pages'
+export { fit } from './rows'
+export type { Action, Field, Row, Span, Tone } from './rows'
 
-export type Tone = 'title' | 'text' | 'dim' | 'accent' | 'success' | 'warning' | 'error'
-export type Span = { text: string; tone: Tone }
-export type Action =
-  | { kind: 'run'; workflow: string }
-  | { kind: 'build' }
-  | { kind: 'ci' }
-  | { kind: 'clean' }
-  | { kind: 'stop' }
-  | { kind: 'fix' }
-/** *key* is unique in the panel and stays the same while the panel changes. */
-export type Row = { key: string; spans: Span[]; action?: Action }
-
-const RUN_TONES = { running: 'accent', stopping: 'warning', passed: 'success', failed: 'error', stopped: 'warning' } as const
 const TIMER_TONES = { unknown: 'dim', running: 'accent', passed: 'success', failed: 'error' } as const
-
-const WIDE =
-  /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u
-const ZERO = /[\p{Mn}\p{Me}\p{Cf}]/u
-
-const span = (text: string, tone: Tone = 'text'): Span => ({ text, tone })
-
-function columnsOf(char: string): number {
-  return ZERO.test(char) ? 0 : WIDE.test(char) ? 2 : 1
-}
-
-/** Cuts *spans* to *width* terminal columns, ending in `…` when something was cut. */
-export function fit(spans: readonly Span[], width: number): Span[] {
-  const total = spans.reduce((sum, { text }) => sum + [...text].reduce((n, char) => n + columnsOf(char), 0), 0)
-  if (total <= width) return [...spans]
-
-  const kept: Span[] = []
-  let left = width - 1
-  for (const { text, tone } of spans) {
-    let part = ''
-    for (const char of text) {
-      left -= columnsOf(char)
-      if (left < 0) return [...kept, { text: `${part}…`, tone }]
-      part += char
-    }
-    kept.push({ text: part, tone })
-  }
-  return kept
-}
 
 function header(project: Project): Row[] {
   switch (project.state) {
@@ -73,15 +42,12 @@ function header(project: Project): Row[] {
 }
 
 function runRows(run: Run, logRows: number): Row[] {
-  const time = duration(run)
   const rows: Row[] = [
     { key: 'gap:run', spans: [span('')] },
-    { key: 'run', spans: [span(run.title, 'title'), span(` ${run.status}`, RUN_TONES[run.status]), span(time && ` ${time}`, 'dim')] },
+    { key: 'run', spans: runSpans(run) },
   ]
   if (run.status === 'running') rows.push({ key: 'stop', spans: [span('stop', 'warning')], action: { kind: 'stop' } })
-  if (run.status === 'failed') {
-    rows.push({ key: 'fix', spans: [span('fix', 'accent'), span('  ask the agent to repair it', 'dim')], action: { kind: 'fix' } })
-  }
+  if (!isActive(run)) rows.push(...endedRows(run, false))
   const lines = run.lines.slice(-logRows)
   const hidden = run.dropped + run.lines.length - lines.length
   if (hidden > 0) rows.push({ key: 'log:hidden', spans: [span(`… ${hidden} earlier lines`, 'dim')] })
@@ -102,10 +68,16 @@ function timerRow(timer: Timer): Row {
   }
 }
 
+function repairRows(key: string, failure: Failure | undefined): Row[] {
+  if (failure === undefined) return []
+  const spans = [span('  fix', 'accent'), span('  give its log to the agent', 'dim')]
+  return [{ key: `${key}:fix`, spans, action: { kind: 'repair', failure } }]
+}
+
 function runnerRows(runner: Runner): Row[] {
-  return runner.branches.map(branch => {
+  return runner.branches.flatMap(branch => {
     const run = runner.runs[branch]
-    return {
+    const row: Row = {
       key: `runner:${runner.unit}:${branch}`,
       spans: [
         span(runner.workflow),
@@ -117,67 +89,97 @@ function runnerRows(runner: Runner): Row[] {
         span(runner.changed ? '  changed by hand' : '', 'warning'),
       ],
     }
+    return [row, ...repairRows(row.key, runnerFailure(runner, branch))]
   })
 }
 
-function section(title: string, rows: readonly Row[]): Row[] {
-  if (rows.length === 0) return []
-  return [{ key: `gap:${title}`, spans: [span('')] }, { key: `title:${title}`, spans: [span(title, 'title')] }, ...rows]
+type Ready = Extract<Project, { state: 'ready' }>
+
+// Packager refuses to remove what was changed by hand, so those rows offer nothing.
+function uninstall(kind: 'timer' | 'runner', { unit, workflow, project, changed }: Timer | Runner): Row[] {
+  if (changed) return []
+  const args = uninstallArgs(kind, project, workflow)
+  return [askRow(`${kind}:${unit}:uninstall`, `uninstall ${kind} ${workflow}`, args)]
 }
 
-/**
- * The rows of the panel, top to bottom. While a run is active, nothing else can be started,
- * so the rows that start one carry no action. *logRows* limits the output lines shown.
- */
-export function panelRows(project: Project, run: Run | null, view: PanelView, logRows: number): Row[] {
+function askRow(key: string, title: string, args: string[]): Row {
+  return { key, spans: [span(`  ${title}`, 'accent')], action: { kind: 'ask', title, args } }
+}
+
+function suggestionRow(suggestion: Suggestion): Row {
+  return {
+    key: `suggest:${suggestion.kind}`,
+    spans: [span(`  ${suggestionTitle(suggestion)}`, 'accent'), span(`  ${suggestion.command}`, 'dim')],
+    action: { kind: 'suggest', suggestion },
+  }
+}
+
+function hookRows(hook: Ready['hook'], root: string): Row[] {
+  if (hook === 'unknown') return []
+  if (hook === null) return [askRow('hook:install', 'install push hook for the push rules', installRules(root))]
+  const row: Row = { key: 'hook', spans: [span(describeHook(hook, root), hook.origin === 'packager' ? 'text' : 'warning')] }
+  return hook.origin === 'packager' ? [row, askRow('hook:uninstall', 'uninstall push hook', uninstallArgs('hook', root))] : [row]
+}
+
+function homeRows(project: Project, run: Run | null, history: readonly Run[], logRows: number): Row[] {
   const rows = header(project)
-  const isBusy = isActive(run)
   if (project.state === 'ready') {
-    const start = (action: Action) => (isBusy ? {} : { action })
     const width = Math.max(5, ...project.workflows.map(workflow => workflow.name.length))
-    const workflows: Row[] = project.workflows.map(workflow => ({
-      key: `workflow:${workflow.name}`,
-      spans: [
-        span(workflow.name.padEnd(width), isBusy ? 'dim' : 'text'),
-        span(workflow.description && `  ${workflow.description}`, 'dim'),
-        span(workflow.needs.length > 0 ? `  needs ${workflow.needs.join(', ')}` : '', 'dim'),
-      ],
-      ...start({ kind: 'run', workflow: workflow.name }),
-    }))
-    if (workflows.length > 0) {
-      workflows.push({
-        key: 'clean',
-        spans: [span(view.clean ? '[x]' : '[ ]', 'accent'), span(' run in a clean checkout of the last commit', 'dim')],
-        action: { kind: 'clean' },
-      })
-    }
+    const workflows: Row[] = project.workflows.map(workflow => {
+      const missing = requiredInputs(workflow, project.workflows)
+      return {
+        key: `workflow:${workflow.name}`,
+        spans: [
+          span(workflow.name.padEnd(width)),
+          span(missing.length > 0 ? `  asks for ${missing.join(', ')}` : '', 'accent'),
+          span(workflow.description && `  ${workflow.description}`, 'dim'),
+          span(workflow.needs.length > 0 ? `  needs ${workflow.needs.join(', ')}` : '', 'dim'),
+        ],
+        action: { kind: 'open', workflow: workflow.name },
+      }
+    })
     rows.push(
       ...section('Workflows', workflows),
+    ...section('Suggestions', project.suggestions.map(suggestionRow)),
       ...section('Packages', [
-        { key: 'build', spans: [span('build', isBusy ? 'dim' : 'text'), span('  build all formats', 'dim')], ...start({ kind: 'build' }) },
-        { key: 'ci', spans: [span('ci   ', isBusy ? 'dim' : 'text'), span('  build and verify', 'dim')], ...start({ kind: 'ci' }) },
+        { key: 'build', spans: [span('build'), span('      choose formats, platforms and checks', 'dim')], action: { kind: 'open-build' } },
+        { key: 'artifacts', spans: [span('artifacts'), span('  inspect, verify or merge built packages', 'dim')], action: { kind: 'open-artifacts' } },
       ]),
-      ...section('Timers', project.timers.map(timerRow)),
-      ...section('Runners', project.runners.flatMap(runnerRows)),
+      ...section('Timers', project.timers.flatMap(timer => [timerRow(timer), ...repairRows(`timer:${timer.unit}`, timerFailure(timer)), ...uninstall('timer', timer)])),
+      ...section('Runners', project.runners.flatMap(runner => [...runnerRows(runner), ...uninstall('runner', runner)])),
+      ...section('Push hook', hookRows(project.hook, folderOf(project.manifest.path))),
     )
     if (project.problem !== '') {
       rows.push(...section('Not listed', [{ key: 'unlisted', spans: [span(`timers or runners: ${project.problem}`, 'warning')] }]))
     }
   }
+  // The last run has its own place below.
+  const past = history.filter(({ id }) => id !== run?.id)
+  rows.push(...section('History', past.map(each => ({ key: `history:${each.id}`, spans: runSpans(each, 'text'), action: { kind: 'show-run', id: each.id } }))))
   if (run !== null) rows.push(...runRows(run, logRows))
-  // Empty spans only ever carry nothing; a row keeps at least one.
-  return rows.map(row => ({ ...row, spans: row.spans.filter((part, i) => part.text !== '' || (i === 0 && row.spans.length === 1)) }))
+  return rows
 }
 
-/** The command line that an action starts, or undefined when it starts none. */
-export function actionArgs(action: Action, view: PanelView): string[] | undefined {
-  switch (action.kind) {
-    case 'run':
-      return ['run', action.workflow, view.cwd, ...(view.clean ? ['--clean'] : [])]
-    case 'build':
-    case 'ci':
-      return [action.kind, view.cwd]
-    default:
-      return undefined
-  }
+function pageRows(project: Project, run: Run | null, history: readonly Run[], view: PanelView, logRows: number): Row[] {
+  const page = pageOf(view.page, project)
+  if (page.kind === 'output') return outputRows(page)
+  if (page.kind === 'confirm') return confirmRows(page)
+  if (page.kind === 'build' && project.state === 'ready') return buildRows(project, page.draft, view.cwd, isActive(run))
+  if (page.kind === 'artifacts' && project.state === 'ready') return artifactRows(project, page, view.cwd)
+  if (page.kind === 'workflow' && project.state === 'ready') return workflowRows(project, page.draft, view.clean, isActive(run))
+  const past = page.kind === 'run' ? history.find(({ id }) => id === page.id) : undefined
+  return past === undefined ? homeRows(project, run, history, logRows) : pastRunRows(past, isActive(run))
+}
+
+/**
+ * The rows of the panel's current page, top to bottom. While a run is active, nothing else can
+ * be started, so the rows that start one carry no action. *history* holds the ended runs, newest
+ * first. *logRows* limits the output lines of the last run.
+ */
+export function panelRows(project: Project, run: Run | null, history: readonly Run[], view: PanelView, logRows: number): Row[] {
+  // Empty spans only ever carry nothing; a row keeps at least one.
+  return pageRows(project, run, history, view, logRows).map(row => ({
+    ...row,
+    spans: row.spans.filter((part, i) => part.text !== '' || (i === 0 && row.spans.length === 1)),
+  }))
 }

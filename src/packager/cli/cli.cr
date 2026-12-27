@@ -16,6 +16,7 @@ module Packager
       packager hook install NAME [PROJECT] [--input NAME=VALUE]... [--config PATH] [--jobs N] [--container IMAGE] [--status]
       packager hook install --rules [PROJECT] [--input NAME=VALUE]... [--config PATH] [--jobs N] [--container IMAGE] [--status]
       packager hook uninstall [PROJECT]
+      packager hook show [PROJECT] [--json]
       packager timer install NAME [PROJECT] --schedule WHEN [--input NAME=VALUE]... [--config PATH] [--clean] [--revision REV] [--jobs N] [--container IMAGE] [--status]
       packager timer uninstall NAME [PROJECT]
       packager timer list [--json]
@@ -614,6 +615,8 @@ module Packager
         install_hook(args)
       when "uninstall"
         uninstall_hook(args)
+      when "show"
+        show_hook(args)
       when "pre-push"
         # Called by the installed hook.
         pre_push(args)
@@ -627,8 +630,9 @@ module Packager
         @stdout.puts "Usage: packager hook install NAME [PROJECT] [OPTIONS]"
         @stdout.puts "       packager hook install --rules [PROJECT] [OPTIONS]"
         @stdout.puts "       packager hook uninstall [PROJECT]"
+        @stdout.puts "       packager hook show [PROJECT] [--json]"
       else
-        raise Error.new("unknown hook command #{action.inspect}; use packager hook install or packager hook uninstall")
+        raise Error.new("unknown hook command #{action.inspect}; use packager hook install, uninstall or show")
       end
     end
 
@@ -710,6 +714,43 @@ module Packager
       end
       raise Error.new("hook uninstall accepts at most one project directory") if args.size > 1
       @stdout.puts("removed #{PushHook.uninstall(args[0]? || ".")}")
+    end
+
+    private def show_hook(args : Array(String)) : Nil
+      json = false
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager hook show [PROJECT] [options]"
+        options.on("--json", "Write machine-readable JSON") { json = true }
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      return @stdout.puts(parser) if help
+      raise Error.new("hook show accepts at most one project directory") if args.size > 1
+
+      hook = PushHook.installed(args[0]? || ".")
+      return @stdout.puts(hook_json(hook)) if json
+      return @stdout.puts("no push hook is installed") unless hook
+      @stdout.puts(hook.path)
+      case hook.origin
+      in .packager?
+        @stdout.puts("  runs      #{hook.workflow || "the push rules of the manifest"}")
+        @stdout.puts("  project   #{hook.project}")
+      in .changed?
+        @stdout.puts("  note      the hook was changed after its installation")
+      in .foreign?
+        @stdout.puts("  note      the hook was not installed by Packager")
+      end
+    end
+
+    private def hook_json(hook : PushHook::Installed?) : String
+      return "null" unless hook
+      {
+        path:     hook.path,
+        origin:   hook.origin.to_s.downcase,
+        workflow: hook.workflow,
+        project:  hook.project,
+      }.to_pretty_json
     end
 
     private def timer(args : Array(String)) : Nil

@@ -185,7 +185,9 @@ describe "generated install.sh" do
       Packager::ReleaseHost.parse(repository)
     end
     pattern.matches?("https://example.com/acme/demo").should be_false
-    run_cli(["schema"])[1].should contain("gitlab")
+    schema = JSON.parse(run_cli(["schema"])[1])
+    patterns = schema["properties"]["repository"]["anyOf"].as_a.compact_map(&.["pattern"]?)
+    patterns.should eq([Packager::ReleaseHost::PATTERN])
   end
 
   it "installs to ~/.local and upgrades with --force" do

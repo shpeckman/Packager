@@ -1,7 +1,7 @@
 ---
 name: run
 description: Run a workflow from the manifest with live output
-argument-hint: "[NAME] [--clean] [--jobs N] [--container IMAGE]"
+argument-hint: "[NAME] [--input NAME=VALUE] [--clean] [--jobs N] [--container IMAGE]"
 ---
 Run this in the shell from the current directory:
 

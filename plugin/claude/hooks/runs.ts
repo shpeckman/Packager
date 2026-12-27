@@ -5,15 +5,17 @@
 import type { EngineInterface } from 'claude-code'
 
 import { BINARY, messageOf } from '../../shared/packager'
-import { appendOutput, breakRun, finishRun, isActive, startRun, stopRun, summary } from '../../shared/run'
+import { appendOutput, breakRun, finishRun, isActive, nextRunId, remember, startRun, stopRun, summary } from '../../shared/run'
 import type { Run } from '../../shared/run'
 import { runTitle } from '../../shared/tools'
 import { detached } from './launcher'
-import { refresh, shownRun, showRun } from './state'
+import { refresh, showHistory, shownHistory, shownRun, showRun } from './state'
 
 type Child = Awaited<ReturnType<EngineInterface['process']['open']>>['token']
 
 let current: Run | null = null
+// The ended runs, kept here as well because `/clear` empties the state.
+let history: Run[] = []
 let child: Child | undefined
 // Set before the first await, so that of two calls at once only one starts.
 let isLaunching = false
@@ -34,6 +36,13 @@ function publish($: EngineInterface): Promise<void> {
   return publishing
 }
 
+/** Shows how the run ended and adds it to the history. */
+async function conclude($: EngineInterface, run: Run): Promise<void> {
+  history = remember(history, run)
+  await publish($)
+  await showHistory($, history)
+}
+
 /** Starts `packager ARGS`, or tells why it cannot. `follow` must be called after it. */
 export async function launch($: EngineInterface, args: readonly string[], cwd: string): Promise<{ run: Run } | { problem: string }> {
   if (isActive(current)) return { problem: `${summary(current)}; stop it or wait for it first` }
@@ -48,7 +57,7 @@ export async function launch($: EngineInterface, args: readonly string[], cwd: s
 
 async function open($: EngineInterface, args: readonly string[], cwd: string): Promise<{ run: Run } | { problem: string }> {
   const now = await $.clock.now()
-  const run = startRun(now, runTitle(args), args, cwd, now)
+  const run = startRun(nextRunId(current ?? history[0] ?? null, now), runTitle(args), args, cwd, now)
   current = run
   try {
     const { token } = await $.process.open({ argv: detached([BINARY, ...args]), cwd })
@@ -59,7 +68,7 @@ async function open($: EngineInterface, args: readonly string[], cwd: string): P
     // Closing ends a process that was opened but cannot be followed.
     if (child !== undefined) await $.process.close({ token: child }).catch(() => {})
     child = undefined
-    await publish($)
+    await conclude($, current)
     return { problem: current.lines.at(-1) ?? '' }
   }
   await publish($)
@@ -94,7 +103,7 @@ export async function follow($: EngineInterface, signal?: AbortSignal): Promise<
   }
   child = undefined
   await $.process.close({ token }).catch(() => {})
-  await publish($)
+  await conclude($, current)
   $.ui.toast(summary(current))
   void refresh($).catch(() => {})
   return current
@@ -122,15 +131,17 @@ export async function stop($: EngineInterface): Promise<boolean> {
   return true
 }
 
-/** Shows the run again after `/clear`, which empties the state while the process goes on. */
+/** Shows the runs again after `/clear`, which empties the state while the process goes on. */
 export async function showAgain($: EngineInterface): Promise<void> {
   if (current !== null) await publish($)
+  if (history.length > 0) await showHistory($, history)
 }
 
 /** A reload ends the process but keeps the state, which would show a run that is gone. */
 export async function settle($: EngineInterface): Promise<void> {
+  if (history.length === 0) history = await shownHistory($)
   const shown = await shownRun($)
   if (child !== undefined || !isActive(shown)) return
   current = breakRun(stopRun(shown), 'the session ended this run', await $.clock.now())
-  await publish($)
+  await conclude($, current)
 }

@@ -1,15 +1,19 @@
 // Packager in pi: a panel, live runs, tools for the model and a check after manifest edits.
 
-import { readFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Text, type OverlayHandle } from "@earendil-works/pi-tui";
 
-import { actionArgs, type Action, type PanelView } from "../../shared/panel";
-import { BINARY, describe, errorOf, folderOf, isManifest, messageOf, readProject, type Output, type Project } from "../../shared/packager";
-import { fixPrompt, isActive, lastLine, report, summary, type Run } from "../../shared/run";
-import { argsFor, TOOLS, type ToolSpec } from "../../shared/tools";
+import { artifactsOf } from "../../shared/artifacts";
+import { type Failure, failureNotice, failurePrompt, hasAutomation, newFailures, WATCH_INTERVAL } from "../../shared/failures";
+import { reduce, type PanelEvent } from "../../shared/pages";
+import type { PanelView } from "../../shared/panel";
+import { BINARY, describe, errorOf, folderOf, isManifest, messageOf, readProject, type Host, type Output, type Project } from "../../shared/packager";
+import { fixPrompt, isActive, lastLine, remember, report, summary, type Run } from "../../shared/run";
+import { argsFor, isPrinting, NEEDS_SHELL, TOOLS, type ToolSpec } from "../../shared/tools";
 import { PackagerPanel, SHORTCUT } from "./panel";
 import { Runs } from "./runs";
 
@@ -17,10 +21,6 @@ const NAME = "packager";
 const READ_TIMEOUT = 30_000;
 // How long a closing session waits for Packager to remove its checkouts and containers.
 const CLEANUP_TIMEOUT = 10_000;
-
-// These need a shell, so the prompt template hands them to the agent.
-const NEEDS_SHELL = /["'\\$`]/;
-const PRINTING = new Set(["--list", "--dry-run", "--help", "-h", "--json"]);
 
 const readText = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -30,17 +30,35 @@ function card(text: string, theme: Theme): Box {
 	return box;
 }
 
+/** The names of the files in a folder; none when the folder cannot be read. */
+function filesIn(folder: string): string[] {
+	try {
+		return readdirSync(folder);
+	} catch {
+		return [];
+	}
+}
+
+/** The built packages in a folder; none when the folder cannot be read. */
+function artifactsIn(folder: string) {
+	const entries = filesIn(folder).map((name) => ({ name, size: statSync(join(folder, name), { throwIfNoEntry: false })?.size ?? 0 }));
+	return artifactsOf(entries, (name) => readFile(join(folder, name), "utf8"));
+}
+
 const answer = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: {}, isError });
 
 export default function packager(pi: ExtensionAPI): void {
 	const ended = new AbortController();
 	let context: ExtensionContext | undefined;
 	let project: Project = { state: "none" };
-	let view: PanelView = { cwd: "", clean: false };
+	let view: PanelView = { cwd: "", clean: false, page: { kind: "home" } };
 	let hasManifest = false;
 	let loaded: Promise<void> = Promise.resolve();
 	let reads = 0;
-	let status: Run["status"] | undefined;
+	let watch: ReturnType<typeof setInterval> | undefined;
+	let history: Run[] = [];
+	// The run and status that were announced last.
+	let announced = "";
 	let panel: PackagerPanel | undefined;
 	let handle: OverlayHandle | undefined;
 	let closePanel: (() => void) | undefined;
@@ -48,46 +66,90 @@ export default function packager(pi: ExtensionAPI): void {
 
 	const runs = new Runs((run) => {
 		redraw?.();
-		if (run.status === status || ended.signal.aborted) return;
-		status = run.status;
+		const state = `${run.id} ${run.status}`;
+		if (state === announced || ended.signal.aborted) return;
+		announced = state;
 		const ui = context?.ui;
 		// Typed as boolean, because the guard would leave no type for a finished run.
 		const active: boolean = isActive(run);
 		ui?.setStatus(NAME, active ? `${summary(run)} (${SHORTCUT})` : undefined);
 		if (active) return;
+		history = remember(history, run);
+		redraw?.();
 		ui?.notify(summary(run), run.status === "failed" ? "error" : "info");
 		void refresh();
 	});
 
-	async function read(args: readonly string[], cwd: string, signal: AbortSignal = ended.signal): Promise<Output> {
-		const { code, stdout, stderr } = await pi.exec(BINARY, [...args], { cwd, timeout: READ_TIMEOUT, signal });
+	async function execute([program = "", ...args]: readonly string[], cwd: string, signal: AbortSignal = ended.signal): Promise<Output> {
+		const { code, stdout, stderr } = await pi.exec(program, args, { cwd, timeout: READ_TIMEOUT, signal });
 		// pi reports a program that it cannot start as one that failed.
 		if (code !== 0 && /^spawn \S+ E[A-Z]+/.test(stderr)) throw new Error(stderr.trim());
 		return { exitCode: code, stdout, stderr };
 	}
 
+	const read = (args: readonly string[], cwd: string, signal?: AbortSignal) => execute([BINARY, ...args], cwd, signal);
+
 	async function refresh(): Promise<void> {
 		const { cwd } = view;
 		const turn = ++reads;
-		const next = await readProject((args) => read(args, cwd), cwd);
+		const host: Host = {
+			exec: (args) => read(args, cwd),
+			unset: async (names) => names.filter((name) => !process.env[name]),
+			files: async (folder) => filesIn(folder),
+		};
+		const next = await readProject(host, cwd);
 		if (turn !== reads || ended.signal.aborted) return;
+		const failures = newFailures(project, next);
 		project = next;
+		redraw?.();
+		for (const failure of failures) context?.ui.notify(failureNotice(failure), "error");
+	}
+
+	function act(event: PanelEvent): void {
+		const step = reduce(view, event, project);
+		view = step.view;
+		if (step.problem !== undefined) context?.ui.notify(step.problem, "warning");
+		const { effect } = step;
+		if (effect?.kind === "stop") {
+			runs.stop();
+		} else if (effect?.kind === "fix") {
+			const run = [runs.current, ...history].find((each) => each?.id === effect.id);
+			if (run) pi.sendUserMessage(fixPrompt(run), { deliverAs: "followUp" });
+			focus(false);
+		} else if (effect?.kind === "repair") {
+			void repair(effect.failure);
+			focus(false);
+		} else if (effect?.kind === "prompt") {
+			pi.sendUserMessage(effect.text, { deliverAs: "followUp" });
+			focus(false);
+		} else if (effect?.kind === "run") {
+			const started = runs.launch(effect.args, effect.cwd ?? view.cwd);
+			if ("problem" in started) context?.ui.notify(started.problem, "warning");
+		} else if (effect?.kind === "print") {
+			void printed(effect.args, view.cwd).then(act);
+		} else if (effect?.kind === "refresh") {
+			void refresh();
+		} else if (effect?.kind === "list") {
+			const { folder } = effect;
+			void artifactsIn(folder).then((files) => act({ kind: "listed", folder, files }));
+		}
 		redraw?.();
 	}
 
-	function act(action: Action): void {
-		if (action.kind === "clean") {
-			view = { ...view, clean: !view.clean };
-		} else if (action.kind === "stop") {
-			runs.stop();
-		} else if (action.kind === "fix") {
-			if (runs.current !== null) pi.sendUserMessage(fixPrompt(runs.current), { deliverAs: "followUp" });
-			focus(false);
-		} else {
-			const started = runs.launch(actionArgs(action, view) ?? [], view.cwd);
-			if ("problem" in started) context?.ui.notify(started.problem, "warning");
+	async function repair(failure: Failure): Promise<void> {
+		const text = await failurePrompt(failure, (command) => execute(command, view.cwd));
+		if (!ended.signal.aborted) pi.sendUserMessage(text, { deliverAs: "followUp" });
+	}
+
+	/** The result of a command that only prints, for the page that shows it. */
+	async function printed(args: string[], cwd: string): Promise<PanelEvent> {
+		try {
+			const output = await read(args, cwd);
+			const ok = output.exitCode === 0;
+			return { kind: "printed", args, ok, text: ok ? output.stdout : errorOf(output) };
+		} catch (error) {
+			return { kind: "printed", args, ok: false, text: messageOf(error) };
 		}
-		redraw?.();
 	}
 
 	function focus(isFocused: boolean): void {
@@ -99,13 +161,14 @@ export default function packager(pi: ExtensionAPI): void {
 	}
 
 	function openPanel(ctx: ExtensionContext): void {
+		view = { ...view, page: { kind: "home" } };
 		void refresh();
 		void ctx.ui
 			.custom<void>(
 				(tui, theme, keys, done) => {
 					closePanel = () => done();
 					redraw = () => tui.requestRender();
-					panel = new PackagerPanel(tui, theme, keys, () => ({ project, run: runs.current, view }), {
+					panel = new PackagerPanel(tui, theme, keys, () => ({ project, run: runs.current, history, view }), {
 						act,
 						refresh: () => void refresh(),
 						focusChat: () => focus(false),
@@ -175,9 +238,12 @@ export default function packager(pi: ExtensionAPI): void {
 				return true;
 			case "run":
 			case "build":
-			case "ci": {
+			case "ci":
+			case "inspect":
+			case "verify":
+			case "merge": {
 				const args = name === "run" && words.length === 0 ? ["run", "--list"] : [name, ...words];
-				if (args.some((word) => PRINTING.has(word))) {
+				if (isPrinting(args)) {
 					await print(args);
 					return true;
 				}
@@ -216,7 +282,7 @@ export default function packager(pi: ExtensionAPI): void {
 			promptSnippet: tool.description.split(". ", 1)[0] ?? tool.title,
 			// Plain JSON Schema, which is what pi's schema type stands for.
 			parameters: tool.schema as never,
-			annotations: { readOnlyHint: !tool.isRun },
+			annotations: { readOnlyHint: tool.effect === "reads" },
 			renderCall(params, theme) {
 				const made = argsFor(tool, params as Record<string, unknown>, ".");
 				const text = "args" in made ? `${NAME} ${made.args.join(" ")}` : `${NAME} ${tool.name}`;
@@ -225,7 +291,7 @@ export default function packager(pi: ExtensionAPI): void {
 			async execute(_id, params, signal, onUpdate, ctx) {
 				const made = argsFor(tool, params as Record<string, unknown>, ctx.cwd);
 				if ("problem" in made) return answer(made.problem, true);
-				if (tool.isRun) {
+				if (tool.effect === "runs" && !isPrinting(made.args)) {
 					return runTool(made.args, ctx.cwd, signal, (run) => onUpdate?.(answer(`${summary(run)}\n${lastLine(run)}`)));
 				}
 				try {
@@ -249,14 +315,20 @@ export default function packager(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async (_event, ctx) => {
 		context = ctx;
-		view = { cwd: ctx.cwd, clean: false };
+		view = { cwd: ctx.cwd, clean: false, page: { kind: "home" } };
 		loaded = refresh().then(() => {
 			hasManifest = project.state === "ready" || project.state === "broken";
 		});
+		clearInterval(watch);
+		watch = setInterval(() => {
+			if (hasAutomation(project)) void refresh();
+		}, WATCH_INTERVAL);
+		watch.unref();
 	});
 
 	pi.on("session_shutdown", async () => {
 		ended.abort();
+		clearInterval(watch);
 		closePanel?.();
 		await runs.end(CLEANUP_TIMEOUT);
 	});

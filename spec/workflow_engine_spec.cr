@@ -1520,6 +1520,58 @@ describe "workflow engine" do
       end
     end
 
+    it "shows the installed hook" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        hook = File.join(project, ".git/hooks/pre-push")
+        environment = fake_gh(root)
+        show = -> do
+          status, output, errors = run_cli(["hook", "show", project, "--json"], environment)
+          errors.should eq("")
+          status.should eq(0)
+          JSON.parse(output)
+        end
+
+        show.call.raw.should be_nil
+        run_cli(["hook", "show", project], environment)[1].should contain("no push hook is installed")
+
+        run_cli(["hook", "install", "test", project, "--jobs", "2"], environment)[0].should eq(0)
+        shown = show.call
+        shown["path"].as_s.should eq(File.realpath(hook))
+        shown["origin"].as_s.should eq("packager")
+        shown["workflow"].as_s.should eq("test")
+        shown["project"].as_s.should eq(File.realpath(project))
+        run_cli(["hook", "show", project], environment)[1].should contain("runs      test")
+
+        File.write(hook, File.read(hook) + "my-own-check\n")
+        shown = show.call
+        shown["origin"].as_s.should eq("changed")
+        shown["workflow"].raw.should be_nil
+        run_cli(["hook", "show", project], environment)[1].should contain("was changed after its installation")
+
+        File.write(hook, "#!/bin/sh\n")
+        show.call["origin"].as_s.should eq("foreign")
+        run_cli(["hook", "show", project], environment)[1].should contain("was not installed by Packager")
+      end
+    end
+
+    it "shows hooks with unusual paths and of projects in a subdirectory" do
+      with_project do |root|
+        project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
+        nested = File.join(project, "sub dir")
+        Dir.mkdir(nested)
+        with_environment(fake_gh(root)) do
+          Packager::PushHook.install(nested, "test", "/opt/it's\nan \"odd\" $path/pack%ager", ["--config", "--", "--jobs", "2"])
+          {project, nested}.each do |directory|
+            hook = Packager::PushHook.installed(directory).should_not be_nil
+            hook.origin.packager?.should be_true
+            hook.workflow.should eq("test")
+            hook.project.should eq(File.realpath(nested))
+          end
+        end
+      end
+    end
+
     it "refuses hooks shared between repositories" do
       with_project do |root|
         project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))

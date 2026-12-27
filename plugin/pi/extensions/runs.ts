@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 
 import { BINARY, messageOf } from "../../shared/packager";
-import { appendOutput, breakRun, finishRun, isActive, startRun, stopRun, summary, type Exit, type Run } from "../../shared/run";
+import { appendOutput, breakRun, finishRun, isActive, nextRunId, startRun, stopRun, summary, type Exit, type Run } from "../../shared/run";
 import { runTitle } from "../../shared/tools";
 
 // A program that a step left behind can hold the output open after Packager has ended.
@@ -35,7 +35,7 @@ export class Runs {
 		if (isActive(this.run)) return { problem: `${summary(this.run)}; stop it or wait for it first` };
 
 		const now = Date.now();
-		const run = startRun(now, runTitle(args), args, cwd, now);
+		const run = startRun(nextRunId(this.run, now), runTitle(args), args, cwd, now);
 		let child: Active["child"];
 		try {
 			child = open(args, cwd);

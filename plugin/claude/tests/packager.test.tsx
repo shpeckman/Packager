@@ -37,10 +37,18 @@ const typed = (name: string, args = '') => ({
 }) as const
 
 type Piece = { stream: 'stdout' | 'stderr'; text: string } | { exit: { code: number | null; signal: string | null } }
-type Setup = { isPlaced?: boolean; checkError?: string; isMissing?: boolean; pieces?: Piece[] }
+type Setup = { isPlaced?: boolean; checkError?: string; isMissing?: boolean; pieces?: Piece[]; workflows?: object[] }
+
+// `publish` cannot start without a value; `ship` needs it, `greet` has a default.
+const WITH_INPUTS = [
+  { ...WORKFLOWS[0], name: 'publish', inputs: { channel: { description: 'Where to', default: null } } },
+  { ...WORKFLOWS[0], name: 'ship', needs: ['publish'], inputs: {} },
+  { ...WORKFLOWS[0], name: 'greet', inputs: { who: { description: null, default: 'world' } } },
+]
 
 // Answers the engine beneath the plugin. A run gives `pieces`, then waits for a signal.
-function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, pieces = [] }: Setup = {}) {
+function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, pieces = [], workflows = WORKFLOWS }: Setup = {}) {
+  const answers: Record<string, unknown> = { check: MANIFEST, run: workflows, hook: null }
   const clock = mock.clock(on)
   const ran: string[][] = []
   const opened: string[][] = []
@@ -51,7 +59,11 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
   const queue = [...pieces]
   let release: (() => void) | undefined
 
-  on('fs.read', () => ({ value: '# Packager\n\n```text\nhelp text\n```\n' }))
+  on('fs.read', (_, e) => ({
+    value: e.path.endsWith('.run.sha256')
+      ? `${'ab'.repeat(32)}  demo-1.2.3.run\n`
+      : '# Packager\n\n```text\nhelp text\n```\n',
+  }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.cwd', () => ({ value: '/w' }))
@@ -68,7 +80,8 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
     const args = e.argv.slice(1)
     ran.push([...args])
     const isFailed = args[0] === 'check' && checkError !== ''
-    const stdout = args[0] === 'check' ? JSON.stringify(MANIFEST) : args[0] === 'run' ? JSON.stringify(WORKFLOWS) : '[]'
+    const command = args[0] ?? ''
+    const stdout = JSON.stringify(command in answers ? answers[command] : [])
     return {
       value: {
         exitCode: isFailed ? 1 : 0,
@@ -110,7 +123,7 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
   })
   on('tool.call', () => ({ result: {} }))
   on('command.run', () => ({ text: 'markdown command' }))
-  return { clock, ran, opened, signals, toasts, tools, open }
+  return { answers, clock, ran, opened, signals, toasts, tools, open }
 }
 
 test('/packager:panel opens a pane with the manifest and workflows, and closes it again', async ($, on) => {
@@ -165,6 +178,7 @@ test('a pressed workflow runs, and a failed run offers a fix', async ($, on) => 
   await $.command.run(typed('panel'))
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'workflow:test' })
+  await ui.press({ key: 'form:start' })
   expect(opened).toEqual([['packager', 'run', 'test', '/w']])
   await clock.settle()
   expect((await ui.find({ key: 'run' }))?.text).toMatch(/run test failed/)
@@ -176,8 +190,9 @@ test('the clean checkbox adds --clean to a run', async ($, on) => {
   const { opened } = engine(on, { pieces: [{ exit: { code: 0, signal: null } }] })
   await $.command.run(typed('panel'))
   const ui = await $.ui.mount(PANE)
-  await ui.press({ key: 'clean' })
   await ui.press({ key: 'workflow:test' })
+  await ui.press({ key: 'form:clean' })
+  await ui.press({ key: 'form:start' })
   expect(opened).toEqual([['packager', 'run', 'test', '/w', '--clean']])
   await ui.unmount()
 })
@@ -211,6 +226,58 @@ test('a run that outlives /clear is shown again', async ($, on) => {
   await $.command.run(typed('stop'))
 })
 
+test('ended runs stay in the history and can be started again', async ($, on) => {
+  const { clock, opened } = engine(on, {
+    pieces: [
+      { stream: 'stderr', text: 'boom\n' },
+      { exit: { code: 1, signal: null } },
+      { exit: { code: 0, signal: null } },
+      { exit: { code: 0, signal: null } },
+    ],
+  })
+  let kept: number[] = []
+  on('state.set', { plugin: 'packager', key: 'history' }, (_, e, next) => {
+    kept = (e.value as unknown as { value: { id: number }[] }).value.map(({ id }) => id)
+    return next(e)
+  })
+  await $.command.run(typed('run', 'test'))
+  await clock.settle()
+  await $.command.run(typed('build'))
+  await clock.settle()
+  expect(opened.length).toBe(2)
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  const [last, older] = kept
+  expect(await ui.find({ key: `history:${last}` })).toBeUndefined()
+  await ui.press({ key: `history:${older}` })
+  expect((await ui.find({ key: 'past:title' }))?.text).toMatch(/run test failed/)
+  expect((await ui.find({ key: 'past:log:0' }))?.text).toMatch(/boom/)
+  expect(await ui.find({ key: 'past:fix' })).toBeDefined()
+  await ui.press({ key: 'past:again' })
+  await clock.settle()
+  expect(opened[2]).toEqual(opened[0])
+  expect(kept.length).toBe(3)
+  expect(kept.slice(1)).toEqual([last, older])
+  await ui.unmount()
+})
+
+test('the history is shown again after /clear', async ($, on) => {
+  const { clock } = engine(on, { pieces: [{ exit: { code: 0, signal: null } }] })
+  let kept: number[] = []
+  on('state.set', { plugin: 'packager', key: 'history' }, (_, e, next) => {
+    kept = (e.value as unknown as { value: { id: number }[] }).value.map(({ id }) => id)
+    return next(e)
+  })
+  await $.command.run(typed('run', 'test'))
+  await clock.settle()
+  expect(kept.length).toBe(1)
+  const before = kept
+  kept = []
+  await $.session.end({ reason: 'clear', sessionId: 's' } as never)
+  await clock.settle()
+  expect(kept).toEqual(before)
+})
+
 test('an edit that breaks the manifest carries the error of packager check', async ($, on) => {
   const { clock, ran } = engine(on, { checkError: 'name is required' })
   const broken = await $.tool.call({ tool: 'Edit', file_path: '/w/packager.json', old_string: 'a', new_string: 'b' })
@@ -230,7 +297,7 @@ test('/packager:check points to /packager:init without a manifest', async ($, on
 test('a session registers every tool, and only build and run as running code', async ($, on) => {
   const { tools } = engine(on)
   await $.session.start({ source: 'startup', cwd: '/w' } as never)
-  expect(tools).toEqual(['check reads', 'workflows reads', 'inspect reads', 'verify reads', 'build runs code', 'run runs code'])
+  expect(tools).toEqual(['check reads', 'workflows reads', 'inspect reads', 'verify reads', 'merge', 'build runs code', 'run runs code'])
 })
 
 test('of two runs started at once only one opens a process', async ($, on) => {
@@ -267,4 +334,203 @@ test('a failed run is an error that carries only the end of a long output', asyn
   engine(on, { pieces: [{ stream: 'stdout', text }, { exit: { code: 1, signal: null } }] })
   const answer = await $.tool.run({ tool: 'mcp__packager__run', workflow: 'test' } as never)
   expect(answer.deny).toMatch(/run test failed[\s\S]*\(580 earlier lines left out\)\nline 580\n[\s\S]*line 699$/)
+})
+
+test('the run tool passes inputs as they are, also empty ones and ones with a dash', async ($, on) => {
+  const { opened } = engine(on, { pieces: [{ exit: { code: 0, signal: null } }] })
+  await $.tool.run({ tool: 'mcp__packager__run', workflow: 'test', inputs: { channel: 'a=b c', note: '', level: '-1' } } as never)
+  expect(opened).toEqual([['packager', 'run', 'test', '/w', '--input', 'channel=a=b c', '--input', 'note=', '--input', 'level=-1']])
+})
+
+test('a dry run asked by the agent prints without opening a run', async ($, on) => {
+  const { ran, opened } = engine(on)
+  const answer = await $.tool.run({ tool: 'mcp__packager__run', workflow: 'test', dry_run: true } as never)
+  expect(answer.deny).toBeUndefined()
+  expect(ran).toEqual([['run', 'test', '/w', '--dry-run']])
+  expect(opened).toEqual([])
+})
+
+test('the merge tool answers without opening a run', async ($, on) => {
+  const { ran, opened } = engine(on)
+  const answer = await $.tool.run({ tool: 'mcp__packager__merge', artifacts: ['dist/a.zip', 'dist/b.zip'] } as never)
+  expect(answer.deny).toBe(undefined)
+  expect(ran).toEqual([['merge', 'dist/a.zip', 'dist/b.zip', '--project', '/w', '--json']])
+  expect(opened).toEqual([])
+})
+
+test('the workflow page asks for a missing input and passes the typed value', async ($, on) => {
+  const { opened, toasts } = engine(on, { workflows: WITH_INPUTS })
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  // Needs `publish`, so it asks for the input of `publish`.
+  await ui.press({ key: 'workflow:ship' })
+  await ui.press({ key: 'form:start' })
+  expect(opened).toEqual([])
+  expect(toasts.join()).toMatch(/channel/)
+
+  await ui.input({ key: 'form:input:channel', text: 'beta' })
+  await ui.press({ key: 'form:start' })
+  expect(opened).toEqual([['packager', 'run', 'ship', '/w', '--input', 'channel=beta']])
+  await ui.unmount()
+})
+
+test('a workflow with defaults starts without a value', async ($, on) => {
+  const { opened } = engine(on, { workflows: WITH_INPUTS })
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'workflow:greet' })
+  await ui.press({ key: 'form:start' })
+  expect(opened).toEqual([['packager', 'run', 'greet', '/w']])
+  await ui.unmount()
+})
+
+test('a dry run shows its output in the panel and starts no run', async ($, on) => {
+  const { opened, ran } = engine(on, {})
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'workflow:test' })
+  await ui.press({ key: 'form:dry-run' })
+  expect(opened).toEqual([])
+  expect(JSON.stringify(ran)).toMatch(/--dry-run/)
+  expect((await ui.find({ key: 'output:title' }))?.text).toMatch(/dry run of test passed/)
+  await ui.press({ key: 'output:back' })
+  expect((await ui.find({ key: 'form:title' }))?.text).toMatch(/test/)
+  await ui.unmount()
+})
+
+test('the build page passes on the chosen formats and verifies', async ($, on) => {
+  const { opened } = engine(on)
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'build' })
+  await ui.press({ key: 'build:format:zip' })
+  await ui.press({ key: 'build:verify' })
+  await ui.press({ key: 'build:start' })
+  expect(opened).toHaveLength(1)
+  expect(opened[0]?.slice(0, 3)).toEqual(['packager', 'ci', '/w'])
+  expect(opened[0]?.join(' ')).toMatch(/--format[ =]run$/)
+  await ui.unmount()
+})
+
+test('the artifacts page lists the output folder and verifies the chosen artifact', async ($, on) => {
+  const { opened, ran } = engine(on)
+  const listed: string[] = []
+  on('fs.list', (_, e) => {
+    listed.push(e.path)
+    const names = ['demo-1.2.3.run', 'demo-1.2.3.run.sha256', 'demo-1.2.3.zip']
+    return { value: names.map(name => ({ name, kind: 'file', size: 1, mtimeMs: 0 })) } as never
+  })
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'artifacts' })
+  expect(listed.at(-1)).toBe('/w/dist')
+  expect((await ui.find({ key: 'artifacts:file:demo-1.2.3.run' }))?.text).toMatch(/1 bytes +sha256 abababababab/)
+  expect((await ui.find({ key: 'artifacts:file:demo-1.2.3.zip' }))?.text).toMatch(/no checksum/)
+  expect(await ui.find({ key: 'artifacts:file:demo-1.2.3.zip' })).toBeDefined()
+  expect(await ui.find({ key: 'artifacts:file:demo-1.2.3.run.sha256' })).toBeUndefined()
+
+  await ui.press({ key: 'artifacts:file:demo-1.2.3.run' })
+  await ui.press({ key: 'artifacts:verify' })
+  expect(ran.find(args => args[0] === 'verify')?.join(' ')).toMatch(/\/w\/dist\/demo-1\.2\.3\.run/)
+  expect(opened).toEqual([])
+  await ui.press({ key: 'output:back' })
+  expect((await ui.find({ key: 'artifacts:file:demo-1.2.3.run' }))?.text).toMatch(/\[x\]/)
+  await ui.unmount()
+})
+
+test('an output folder that cannot be read counts as empty', async ($, on) => {
+  engine(on)
+  on('fs.list', () => {
+    throw new Error('ENOENT')
+  })
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'artifacts' })
+  expect((await ui.find({ key: 'artifacts:empty' }))?.text).toMatch(/nothing built yet/)
+  await ui.unmount()
+})
+
+test('/packager:inspect prints without opening a run', async ($, on) => {
+  const { opened, ran } = engine(on)
+  await $.command.run(typed('inspect', 'dist/demo-1.2.3.run'))
+  expect(ran.filter(args => args[0] === 'inspect')).toHaveLength(1)
+  expect(opened).toEqual([])
+  expect((await $.command.run(typed('verify', 'dist/*'))).text).toBe('markdown command')
+})
+
+test('the push hook is installed only after it was confirmed', async ($, on) => {
+  const { opened, ran } = engine(on)
+  const installs = () => ran.filter(args => args.join(' ').startsWith('hook install --rules /w'))
+  const reads = () => ran.filter(args => args[0] === 'hook' && args[1] === 'show').length
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'hook:install' })
+  expect((await ui.find({ key: 'confirm:command' }))?.text).toMatch(/packager hook install --rules/)
+  await ui.press({ key: 'confirm:cancel' })
+  expect(installs()).toHaveLength(0)
+
+  await ui.press({ key: 'hook:install' })
+  const before = reads()
+  await ui.press({ key: 'confirm:run' })
+  expect(installs()).toHaveLength(1)
+  expect(reads()).toBeGreaterThan(before)
+  expect(opened).toEqual([])
+  await ui.unmount()
+})
+
+test('a failed timer run is reported once and its log goes to the agent', async ($, on) => {
+  const { answers, clock, ran, toasts } = engine(on)
+  const prompts: string[] = []
+  on('prompt.submit', (_, e) => {
+    prompts.push(e.text)
+    return { text: e.text }
+  })
+  const timer = {
+    unit: 'packager-demo-test.timer',
+    workflow: 'test',
+    project: '/w',
+    missing: false,
+    schedule: 'daily',
+    next_run: 'Mon 2026-12-28 00:00:00 CET',
+    last_run: 'passed',
+    changed: false,
+  }
+  const notices = () => toasts.filter(toast => /timer test failed/.test(toast))
+  answers['timer'] = [timer]
+  answers['--user'] = 'the cause'
+  await $.session.start({ source: 'startup', cwd: '/w' } as never)
+
+  answers['timer'] = [{ ...timer, last_run: 'failed' }]
+  await clock.advance(60_000)
+  await clock.settle()
+  expect(notices()).toHaveLength(1)
+  await clock.advance(60_000)
+  await clock.settle()
+  expect(notices()).toHaveLength(1)
+
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'timer:packager-demo-test.timer:fix' })
+  await clock.settle()
+  expect(ran.some(args => args.includes('--unit=packager-demo-test.service'))).toBe(true)
+  expect(prompts).toHaveLength(1)
+  expect(prompts[0]).toMatch(/the cause/)
+  await ui.unmount()
+})
+
+test('a suggested workflow is handed to the agent', async ($, on) => {
+  const { opened } = engine(on)
+  const prompts: string[] = []
+  on('prompt.submit', (_, e) => {
+    prompts.push(e.text)
+    return { text: e.text }
+  })
+  on('fs.list', () => ({ value: [{ name: 'Cargo.toml', kind: 'file', size: 1, mtimeMs: 0 }] }) as never)
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'suggest:format' })
+  expect(prompts).toHaveLength(1)
+  expect(prompts[0]).toMatch(/cargo fmt --check/)
+  expect(opened).toEqual([])
+  await ui.unmount()
 })
