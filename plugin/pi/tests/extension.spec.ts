@@ -84,7 +84,7 @@ async function start(check: Answer = answer({ ...MANIFEST, path: `${folder}/pack
 	const notes: Array<[string, string]> = [];
 	const statuses: Array<string | undefined> = [];
 	const panels: any[] = [];
-	const state = { check };
+	const state = { check, timers: [] as unknown[] };
 
 	const ctx = {
 		cwd: folder,
@@ -106,8 +106,10 @@ async function start(check: Answer = answer({ ...MANIFEST, path: `${folder}/pack
 
 	packager({
 		on: (name: string, handler: any) => void (handlers[name] = handler),
-		exec: async (_: string, args: string[]) => {
+		exec: async (program: string, args: string[]) => {
 			executed.push(args);
+			if (program === "journalctl") return { code: 0, stdout: "the cause\n", stderr: "" };
+			if (args[0] === "timer") return answer(state.timers);
 			if (args[0] === "check") return state.check;
 			if (args[0] === "hook" && args[1] === "show") return answer(null);
 			return answer([]);
@@ -398,5 +400,62 @@ describe("tools", () => {
 		click("confirm");
 		await until(() => reads() > before);
 		expect(pi.executed).toContainEqual(command);
+	});
+});
+
+describe("timer runs", () => {
+	const setInterval = globalThis.setInterval;
+	let tick: (() => void) | undefined;
+
+	beforeAll(() => {
+		globalThis.setInterval = ((run: () => void, ms: number) => {
+			tick = run;
+			return setInterval(run, ms);
+		}) as typeof globalThis.setInterval;
+	});
+
+	afterAll(() => {
+		globalThis.setInterval = setInterval;
+	});
+
+	test("a failed run is reported once and its log goes to the agent", async () => {
+		const pi = await start();
+		await pi.rules();
+		const timer = {
+			unit: "packager-app-test.timer",
+			workflow: "test",
+			project: folder,
+			missing: false,
+			schedule: "daily",
+			next_run: "Mon 2026-12-28 00:00:00 CET",
+			last_run: "passed",
+			changed: false,
+		};
+		// Nothing is read while the project has no timers or runners.
+		const reads = pi.executed.length;
+		tick!();
+		expect(pi.executed).toHaveLength(reads);
+
+		pi.state.timers = [timer];
+		await pi.type("/packager:check");
+		await until(() => pi.executed.filter(([command]) => command === "timer").length === 2);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		pi.state.timers = [{ ...timer, last_run: "failed" }];
+		const notices = () => pi.notes.filter(([text]) => text.includes("timer test failed"));
+		tick!();
+		await until(() => notices().length === 1);
+		expect(notices()[0]![1]).toBe("error");
+		tick!();
+		await until(() => pi.executed.filter(([command]) => command === "timer").length === 4);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(notices()).toHaveLength(1);
+
+		await pi.shortcuts["alt+k"].handler(pi.ctx);
+		const y = pi.panels[0].render(120).findIndex((line: string) => line.includes("give its log to the agent"));
+		expect(y).toBeGreaterThan(0);
+		pi.panels[0].handleMouse({ type: "click", button: "left", x: 3, y });
+		await until(() => pi.prompts.length === 1);
+		expect(pi.executed.some((args) => args.includes("--unit=packager-app-test.service"))).toBe(true);
+		expect(pi.prompts[0]).toContain("the cause");
 	});
 });

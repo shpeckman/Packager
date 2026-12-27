@@ -3,6 +3,7 @@
 
 import type { PanelView, Project, Run, Runner, Timer } from '../claude/types'
 import { installRules, uninstallArgs } from './automation'
+import { type Failure, runnerFailure, timerFailure } from './failures'
 import { describeHook, folderOf, requiredInputs } from './packager'
 import { artifactRows, buildRows, confirmRows, outputRows, pageOf, pastRunRows, workflowRows } from './pages'
 import { endedRows, runSpans, section, span } from './rows'
@@ -66,10 +67,16 @@ function timerRow(timer: Timer): Row {
   }
 }
 
+function repairRows(key: string, failure: Failure | undefined): Row[] {
+  if (failure === undefined) return []
+  const spans = [span('  fix', 'accent'), span('  give its log to the agent', 'dim')]
+  return [{ key: `${key}:fix`, spans, action: { kind: 'repair', failure } }]
+}
+
 function runnerRows(runner: Runner): Row[] {
-  return runner.branches.map(branch => {
+  return runner.branches.flatMap(branch => {
     const run = runner.runs[branch]
-    return {
+    const row: Row = {
       key: `runner:${runner.unit}:${branch}`,
       spans: [
         span(runner.workflow),
@@ -81,6 +88,7 @@ function runnerRows(runner: Runner): Row[] {
         span(runner.changed ? '  changed by hand' : '', 'warning'),
       ],
     }
+    return [row, ...repairRows(row.key, runnerFailure(runner, branch))]
   })
 }
 
@@ -127,7 +135,7 @@ function homeRows(project: Project, run: Run | null, history: readonly Run[], lo
         { key: 'build', spans: [span('build'), span('      choose formats, platforms and checks', 'dim')], action: { kind: 'open-build' } },
         { key: 'artifacts', spans: [span('artifacts'), span('  inspect, verify or merge built packages', 'dim')], action: { kind: 'open-artifacts' } },
       ]),
-      ...section('Timers', project.timers.flatMap(timer => [timerRow(timer), ...uninstall('timer', timer)])),
+      ...section('Timers', project.timers.flatMap(timer => [timerRow(timer), ...repairRows(`timer:${timer.unit}`, timerFailure(timer)), ...uninstall('timer', timer)])),
       ...section('Runners', project.runners.flatMap(runner => [...runnerRows(runner), ...uninstall('runner', runner)])),
       ...section('Push hook', hookRows(project.hook, folderOf(project.manifest.path))),
     )

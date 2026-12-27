@@ -6,6 +6,7 @@ import { basename, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Text, type OverlayHandle } from "@earendil-works/pi-tui";
 
+import { type Failure, failureNotice, failurePrompt, hasAutomation, newFailures, WATCH_INTERVAL } from "../../shared/failures";
 import { reduce, type PanelEvent } from "../../shared/pages";
 import type { PanelView } from "../../shared/panel";
 import { BINARY, describe, errorOf, folderOf, isManifest, messageOf, readProject, type Output, type Project } from "../../shared/packager";
@@ -46,6 +47,7 @@ export default function packager(pi: ExtensionAPI): void {
 	let hasManifest = false;
 	let loaded: Promise<void> = Promise.resolve();
 	let reads = 0;
+	let watch: ReturnType<typeof setInterval> | undefined;
 	let history: Run[] = [];
 	// The run and status that were announced last.
 	let announced = "";
@@ -70,20 +72,24 @@ export default function packager(pi: ExtensionAPI): void {
 		void refresh();
 	});
 
-	async function read(args: readonly string[], cwd: string, signal: AbortSignal = ended.signal): Promise<Output> {
-		const { code, stdout, stderr } = await pi.exec(BINARY, [...args], { cwd, timeout: READ_TIMEOUT, signal });
+	async function execute([program = "", ...args]: readonly string[], cwd: string, signal: AbortSignal = ended.signal): Promise<Output> {
+		const { code, stdout, stderr } = await pi.exec(program, args, { cwd, timeout: READ_TIMEOUT, signal });
 		// pi reports a program that it cannot start as one that failed.
 		if (code !== 0 && /^spawn \S+ E[A-Z]+/.test(stderr)) throw new Error(stderr.trim());
 		return { exitCode: code, stdout, stderr };
 	}
+
+	const read = (args: readonly string[], cwd: string, signal?: AbortSignal) => execute([BINARY, ...args], cwd, signal);
 
 	async function refresh(): Promise<void> {
 		const { cwd } = view;
 		const turn = ++reads;
 		const next = await readProject({ exec: (args) => read(args, cwd), unset: async (names) => names.filter((name) => !process.env[name]) }, cwd);
 		if (turn !== reads || ended.signal.aborted) return;
+		const failures = newFailures(project, next);
 		project = next;
 		redraw?.();
+		for (const failure of failures) context?.ui.notify(failureNotice(failure), "error");
 	}
 
 	function act(event: PanelEvent): void {
@@ -97,6 +103,9 @@ export default function packager(pi: ExtensionAPI): void {
 			const run = [runs.current, ...history].find((each) => each?.id === effect.id);
 			if (run) pi.sendUserMessage(fixPrompt(run), { deliverAs: "followUp" });
 			focus(false);
+		} else if (effect?.kind === "repair") {
+			void repair(effect.failure);
+			focus(false);
 		} else if (effect?.kind === "run") {
 			const started = runs.launch(effect.args, effect.cwd ?? view.cwd);
 			if ("problem" in started) context?.ui.notify(started.problem, "warning");
@@ -108,6 +117,11 @@ export default function packager(pi: ExtensionAPI): void {
 			act({ kind: "listed", folder: effect.folder, files: filesIn(effect.folder) });
 		}
 		redraw?.();
+	}
+
+	async function repair(failure: Failure): Promise<void> {
+		const text = await failurePrompt(failure, (command) => execute(command, view.cwd));
+		if (!ended.signal.aborted) pi.sendUserMessage(text, { deliverAs: "followUp" });
 	}
 
 	/** The result of a command that only prints, for the page that shows it. */
@@ -288,10 +302,16 @@ export default function packager(pi: ExtensionAPI): void {
 		loaded = refresh().then(() => {
 			hasManifest = project.state === "ready" || project.state === "broken";
 		});
+		clearInterval(watch);
+		watch = setInterval(() => {
+			if (hasAutomation(project)) void refresh();
+		}, WATCH_INTERVAL);
+		watch.unref();
 	});
 
 	pi.on("session_shutdown", async () => {
 		ended.abort();
+		clearInterval(watch);
 		closePanel?.();
 		await runs.end(CLEANUP_TIMEOUT);
 	});

@@ -119,7 +119,7 @@ function engine(on: On, { isPlaced = true, checkError = '', isMissing = false, p
   })
   on('tool.call', () => ({ result: {} }))
   on('command.run', () => ({ text: 'markdown command' }))
-  return { clock, ran, opened, signals, toasts, tools, open }
+  return { answers, clock, ran, opened, signals, toasts, tools, open }
 }
 
 test('/packager:panel opens a pane with the manifest and workflows, and closes it again', async ($, on) => {
@@ -469,5 +469,45 @@ test('the push hook is installed only after it was confirmed', async ($, on) => 
   expect(installs()).toHaveLength(1)
   expect(reads()).toBeGreaterThan(before)
   expect(opened).toEqual([])
+  await ui.unmount()
+})
+
+test('a failed timer run is reported once and its log goes to the agent', async ($, on) => {
+  const { answers, clock, ran, toasts } = engine(on)
+  const prompts: string[] = []
+  on('prompt.submit', (_, e) => {
+    prompts.push(e.text)
+    return { text: e.text }
+  })
+  const timer = {
+    unit: 'packager-demo-test.timer',
+    workflow: 'test',
+    project: '/w',
+    missing: false,
+    schedule: 'daily',
+    next_run: 'Mon 2026-12-28 00:00:00 CET',
+    last_run: 'passed',
+    changed: false,
+  }
+  const notices = () => toasts.filter(toast => /timer test failed/.test(toast))
+  answers['timer'] = [timer]
+  answers['--user'] = 'the cause'
+  await $.session.start({ source: 'startup', cwd: '/w' } as never)
+
+  answers['timer'] = [{ ...timer, last_run: 'failed' }]
+  await clock.advance(60_000)
+  await clock.settle()
+  expect(notices()).toHaveLength(1)
+  await clock.advance(60_000)
+  await clock.settle()
+  expect(notices()).toHaveLength(1)
+
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'timer:packager-demo-test.timer:fix' })
+  await clock.settle()
+  expect(ran.some(args => args.includes('--unit=packager-demo-test.service'))).toBe(true)
+  expect(prompts).toHaveLength(1)
+  expect(prompts[0]).toMatch(/the cause/)
   await ui.unmount()
 })

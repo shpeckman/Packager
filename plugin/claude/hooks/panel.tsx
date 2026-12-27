@@ -1,11 +1,12 @@
 import type { EngineInterface, On, ThemeKey } from 'claude-code'
 
+import { failurePrompt } from '../../shared/failures'
 import { describe } from '../../shared/packager'
 import { fit, panelRows } from '../../shared/panel'
 import type { PanelEvent } from '../../shared/pages'
 import type { Row, Tone } from '../../shared/panel'
 import { fixPrompt, isActive, lastLine } from '../../shared/run'
-import { cli } from './cli'
+import { cli, execute } from './cli'
 import { errorOf, messageOf } from '../../shared/packager'
 import { showAgain, start, stop } from './runs'
 import { applyEvent, PANE, refresh, showHome, shownHistory, shownProject, shownRun, shownView } from './state'
@@ -20,6 +21,11 @@ const TONES: Record<Tone, { color?: ThemeKey; bold?: true; dimColor?: true }> = 
   success: { color: 'success' },
   warning: { color: 'warning' },
   error: { color: 'error' },
+}
+
+function submit($: EngineInterface, text: string, title: string): void {
+  // Not awaited: it resolves only once the session is idle.
+  void $.prompt.submit({ text, consent: `The user pressed "fix" on the failed ${title}` }).catch(() => {})
 }
 
 async function act($: EngineInterface, event: PanelEvent): Promise<void> {
@@ -43,10 +49,11 @@ async function act($: EngineInterface, event: PanelEvent): Promise<void> {
       return
     case 'fix': {
       const run = [await shownRun($), ...(await shownHistory($))].find(each => each?.id === effect.id)
-      if (!run) return
-      // Not awaited: it resolves only once the session is idle.
-      void $.prompt.submit({ text: fixPrompt(run), consent: `The user pressed "fix" on the failed ${run.title}` }).catch(() => {})
+      if (run) submit($, fixPrompt(run), run.title)
+      return
     }
+    case 'repair':
+      submit($, await failurePrompt(effect.failure, command => execute($, command)), effect.failure.title)
   }
 }
 

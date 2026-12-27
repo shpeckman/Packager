@@ -1,6 +1,7 @@
 // The pages behind the panel's first one, and what each action does to the panel. Nothing here
 // touches a host: `reduce` returns the next view and the effect that the host carries out.
 
+import type { Failure } from './failures'
 import type { BuildDraft, PanelPage, PanelView, Project, Run, RunDraft, Workflow } from '../claude/types'
 import { installArgs, isAutomation, type Installation } from './automation'
 import { folderOf, planOf, requiredInputs, secretsOf } from './packager'
@@ -25,6 +26,7 @@ export type PanelEffect =
   | { kind: 'refresh' }
   | { kind: 'stop' }
   | { kind: 'fix'; id: number }
+  | { kind: 'repair'; failure: Failure }
 
 /** An action of the user, or the result of a `print` effect. */
 export type PanelEvent =
@@ -439,5 +441,7 @@ export function reduce(view: PanelView, event: PanelEvent, project: Project): { 
       return { view, effect: { kind: 'stop' } }
     case 'fix':
       return { view, effect: { kind: 'fix', id: event.id } }
+    case 'repair':
+      return { view, effect: { kind: 'repair', failure: event.failure } }
   }
 }

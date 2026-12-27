@@ -4,6 +4,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
+import { type Failure, failureNotice, hasAutomation, newFailures } from '../../shared/failures'
 import { readProject } from '../../shared/packager'
 import { reduce, type PanelEvent } from '../../shared/pages'
 import type { PanelView, Project, Run } from '../types'
@@ -70,9 +71,19 @@ export async function folder($: EngineInterface): Promise<string> {
   return (await shownView($)).cwd
 }
 
-/** Reads the project again and shows it. */
+/** Reads the project again, shows it and reports timer and runner runs that failed since. */
 export async function refresh($: EngineInterface): Promise<Project> {
   const project = await readProject(host($), await folder($))
-  await update($, PROJECT, () => project)
+  let failures: Failure[] = []
+  await update($, PROJECT, before => {
+    failures = newFailures(before, project)
+    return project
+  })
+  for (const failure of failures) $.ui.toast(failureNotice(failure))
   return project
+}
+
+/** Reads the project again when it has timers or runners. */
+export async function watch($: EngineInterface): Promise<void> {
+  if (hasAutomation(await shownProject($))) await refresh($)
 }

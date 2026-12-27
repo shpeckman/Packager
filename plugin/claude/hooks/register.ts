@@ -1,12 +1,13 @@
 import type { EngineInterface, On, Register } from 'claude-code'
 
+import { WATCH_INTERVAL } from '../../shared/failures'
 import { describe, errorOf, folderOf, isManifest, messageOf } from '../../shared/packager'
 import { report } from '../../shared/run'
 import { argsFor, type Effect, isPrinting, NEEDS_SHELL, TOOLS } from '../../shared/tools'
 import { cli } from './cli'
 import { registerPanel } from './panel'
 import { follow, launch, settle, showAgain, start, stop } from './runs'
-import { folder, refresh, showFolder } from './state'
+import { folder, refresh, showFolder, watch } from './state'
 
 // The engine spells a plugin's tool `mcp__PLUGIN__NAME`.
 const OWN_TOOL = /^mcp__packager__(.+)$/
@@ -92,6 +93,7 @@ export const register: Register = on => {
   let rules: Promise<string> | undefined
   // Fixed for the session, so that the system prompt stays the same.
   let hasManifest = false
+  let isWatching = false
 
   registerPanel(on)
   registerCommands(on)
@@ -103,6 +105,12 @@ export const register: Register = on => {
     await addTools($)
     const project = await refresh($)
     hasManifest = project.state === 'ready' || project.state === 'broken'
+    if (!isWatching) {
+      isWatching = true
+      $.clock.every(WATCH_INTERVAL, () => {
+        void watch($).catch(() => {})
+      })
+    }
     return next(e)
   }).catch(passOn)
 
