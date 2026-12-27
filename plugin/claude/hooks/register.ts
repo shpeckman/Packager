@@ -2,7 +2,7 @@ import type { EngineInterface, On, Register } from 'claude-code'
 
 import { describe, errorOf, folderOf, isManifest, messageOf } from '../../shared/packager'
 import { report } from '../../shared/run'
-import { argsFor, type Effect, TOOLS } from '../../shared/tools'
+import { argsFor, type Effect, isPrinting, NEEDS_SHELL, TOOLS } from '../../shared/tools'
 import { cli } from './cli'
 import { registerPanel } from './panel'
 import { follow, launch, settle, showAgain, start, stop } from './runs'
@@ -10,8 +10,6 @@ import { folder, refresh, showFolder } from './state'
 
 // The engine spells a plugin's tool `mcp__PLUGIN__NAME`.
 const OWN_TOOL = /^mcp__packager__(.+)$/
-// Options with which a command only prints, so its output is the answer.
-const PRINTING = new Set(['--list', '--dry-run', '--help', '-h', '--json'])
 // What the engine is told about a tool, by its effect.
 const EFFECTS = {
   reads: { isReadOnly: true, isConcurrencySafe: true },
@@ -41,11 +39,11 @@ function registerCommands(on: On): void {
   for (const name of ['run', 'build', 'ci'] as const) {
     on('command.run', { command: `packager:${name}` }, async ($, e, next) => {
       // Quoting is the shell's business: the markdown command handles it.
-      if (/["'\\$`]/.test(e.args)) return next(e)
+      if (NEEDS_SHELL.test(e.args)) return next(e)
       const given = e.args.split(/\s+/).filter(word => word !== '')
       const args = [name, ...(name === 'run' && given.length === 0 ? ['--list'] : given)]
       const cwd = await folder($)
-      if (args.some(word => PRINTING.has(word))) {
+      if (isPrinting(args)) {
         const output = await cli($, args, cwd)
         return { text: output.exitCode === 0 ? output.stdout.trimEnd() : errorOf(output), exitCode: output.exitCode }
       }
@@ -66,7 +64,7 @@ function registerTools(on: On): void {
     const cwd = await folder($)
     const made = argsFor(tool, e as unknown as Record<string, unknown>, cwd)
     if ('problem' in made) return { deny: made.problem }
-    if (tool.effect !== 'runs') {
+    if (tool.effect !== 'runs' || isPrinting(made.args)) {
       const output = await cli($, made.args, cwd)
       return output.exitCode === 0 ? { result: output.stdout.trimEnd() } : { deny: errorOf(output) }
     }

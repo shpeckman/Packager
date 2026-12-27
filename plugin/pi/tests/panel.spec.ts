@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import "./fake-tui";
 
 import type { Project, Run } from "../../claude/types";
-import type { Action } from "../../shared/panel";
+import type { PanelPage } from "../../claude/types";
+import type { PanelEvent } from "../../shared/pages";
 import { appendOutput, finishRun, startRun } from "../../shared/run";
 
 const { PackagerPanel } = await import("../extensions/panel");
@@ -53,9 +54,9 @@ function runWith(lines: number): Run {
 	return appendOutput(startRun(1, "run test", ["run", "test"], "/work/app", 0), "stdout", text);
 }
 
-function open(project: Project, run: Run | null = null, rows = 60) {
-	const content = { project, run, view: { cwd: "/work/app", clean: false } };
-	const acted: Action[] = [];
+function open(project: Project, run: Run | null = null, rows = 60, page: PanelPage = { kind: "home" }) {
+	const content = { project, run, view: { cwd: "/work/app", clean: false, page } };
+	const acted: PanelEvent[] = [];
 	const calls: string[] = [];
 	const panel = new PackagerPanel(
 		{ requestRender: () => calls.push("render"), terminal: { rows } },
@@ -63,7 +64,7 @@ function open(project: Project, run: Run | null = null, rows = 60) {
 		{ matches: (data: string, id: never) => KEYS[id] === data },
 		() => content,
 		{
-			act: (action: Action) => void acted.push(action),
+			act: (action: PanelEvent) => void acted.push(action),
 			refresh: () => void calls.push("refresh"),
 			focusChat: () => void calls.push("chat"),
 			close: () => void calls.push("close"),
@@ -101,9 +102,9 @@ describe("panel", () => {
 		panel.handleInput("enter");
 
 		expect(acted).toEqual([
-			{ kind: "run", workflow: "test" },
-			{ kind: "run", workflow: "release" },
-			{ kind: "run", workflow: "test" },
+			{ kind: "open", workflow: "test" },
+			{ kind: "open", workflow: "release" },
+			{ kind: "open", workflow: "test" },
 			{ kind: "ci" },
 		]);
 	});
@@ -115,47 +116,62 @@ describe("panel", () => {
 		const result = panel.handleMouse({ type: "click", button: "left", x: 5, y } as any);
 
 		expect(result).toEqual({ handled: true, focus: true } as any);
-		expect(acted).toEqual([{ kind: "run", workflow: "release" }]);
+		expect(acted).toEqual([{ kind: "open", workflow: "release" }]);
 	});
 
-	test("a workflow that lacks an input shows the command instead of starting", () => {
+	const FORM: PanelPage = { kind: "workflow", draft: { workflow: "test", inputs: {}, revision: "", container: "", jobs: "" } };
+	const needing = (): Project => {
 		const [first, second] = PROJECT.workflows;
 		const inputs = { channel: { description: "Where to", default: null }, note: { description: null, default: "" } };
-		const { panel, acted } = open({ ...PROJECT, workflows: [{ ...first!, inputs }, second!] });
-		const lines = panel.render(WIDTH);
-		const click = (text: string) => {
-			const y = lines.findIndex((line) => line.includes(text));
+		return { ...PROJECT, workflows: [{ ...first!, inputs }, second!] };
+	};
+
+	test("a typed value is sent as an edit and escape drops the typing", () => {
+		const { panel, acted } = open(needing(), null, 60, FORM);
+		// The selected line starts with the mark of the fake theme, not its first letter.
+		const click = (text: RegExp) => {
+			const y = panel.render(WIDTH).findIndex((line) => text.test(line));
 			expect(y).toBeGreaterThan(0);
 			panel.handleMouse({ type: "click", button: "left", x: 5, y } as any);
 		};
 
-		click("Run the specs");
-		click("/packager:run test --input channel=");
-		// Needs `test`, so it lacks the same value.
-		click("/packager:run release --input channel=");
-		expect(acted).toEqual([]);
+		click(/hannel\s+required/);
+		// These keys move, refresh and close outside a field.
+		for (const key of ["q", "r", "j"]) panel.handleInput(key);
+		expect(panel.render(WIDTH).join("\n")).toContain("qrj");
+		panel.handleInput("enter");
+		expect(acted).toEqual([{ kind: "edit", ref: { input: "channel" }, value: "qrj" }]);
+
+		click(/hannel\s+required/);
+		panel.handleInput("x");
+		panel.handleInput("escape");
+		expect(acted).toHaveLength(1);
+	});
+
+	test("escape on a workflow page goes back to the first page", () => {
+		const { panel, acted } = open(needing(), null, 60, FORM);
+		panel.handleInput("escape");
+		expect(acted).toEqual([{ kind: "back" }]);
 	});
 
 	test("an input with a default keeps the workflow startable", () => {
 		const [first] = PROJECT.workflows;
 		const inputs = { who: { description: null, default: "world" } };
 		const { panel, acted } = open({ ...PROJECT, workflows: [{ ...first!, inputs }] });
-		const y = panel.render(WIDTH).findIndex((line) => line.includes("takes who"));
+		const y = panel.render(WIDTH).findIndex((line) => line.includes("Run the specs"));
 
 		panel.handleMouse({ type: "click", button: "left", x: 5, y } as any);
-		expect(acted).toEqual([{ kind: "run", workflow: "test" }]);
+		expect(acted).toEqual([{ kind: "open", workflow: "test" }]);
 	});
 
-	test("while a run is active only stop and the checkout choice can be pressed", () => {
+	test("while a run is active enter stops it and a workflow page still opens", () => {
 		const { panel, acted } = open(PROJECT, runWith(3));
 		const lines = panel.render(WIDTH);
 		const y = lines.findIndex((line) => line.includes("Run the specs"));
 
-		panel.handleMouse({ type: "click", button: "left", x: 5, y } as any);
-		expect(acted).toEqual([]);
-
 		panel.handleInput("enter");
-		expect(acted).toEqual([{ kind: "stop" }]);
+		panel.handleMouse({ type: "click", button: "left", x: 5, y } as any);
+		expect(acted).toEqual([{ kind: "stop" }, { kind: "open", workflow: "test" }]);
 	});
 
 	test("a failed run offers the repair", () => {

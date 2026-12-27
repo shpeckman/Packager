@@ -102,7 +102,22 @@ export type Run = {
 }
 
 /** What the panel shows: the project's folder, whether runs use a clean checkout, and the last run. */
-export type PanelView = { cwd: string; clean: boolean }
+export type PanelView = { cwd: string; clean: boolean; page: PanelPage }
+
+/** One page of the panel. */
+export type PanelPage =
+  | { kind: 'home' }
+  | { kind: 'workflow'; draft: RunDraft }
+  | { kind: 'output'; title: string; args: string[]; status: 'running' | 'passed' | 'failed'; lines: string[]; back: PanelPage }
+
+/** What the user filled in for a run. *inputs* holds only given values: an empty text is a value, a missing name is not. */
+export type RunDraft = {
+  workflow: string
+  inputs: Record<string, string>
+  revision: string
+  container: string
+  jobs: string
+}
 
 declare module 'claude-code' {
   interface PluginState {

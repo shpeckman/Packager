@@ -3,53 +3,19 @@
 
 import type { PanelView, Project, Run, Runner, Timer } from '../claude/types'
 import { requiredInputs } from './packager'
+import { outputRows, pageOf, workflowRows } from './pages'
+import { section, span } from './rows'
+import type { Action, Row } from './rows'
 import { duration, isActive } from './run'
 
 export type { PanelView } from '../claude/types'
-
-export type Tone = 'title' | 'text' | 'dim' | 'accent' | 'success' | 'warning' | 'error'
-export type Span = { text: string; tone: Tone }
-export type Action =
-  | { kind: 'run'; workflow: string }
-  | { kind: 'build' }
-  | { kind: 'ci' }
-  | { kind: 'clean' }
-  | { kind: 'stop' }
-  | { kind: 'fix' }
-/** *key* is unique in the panel and stays the same while the panel changes. */
-export type Row = { key: string; spans: Span[]; action?: Action }
+export { reduce } from './pages'
+export type { PanelEffect, PanelEvent } from './pages'
+export { fit } from './rows'
+export type { Action, Field, Row, Span, Tone } from './rows'
 
 const RUN_TONES = { running: 'accent', stopping: 'warning', passed: 'success', failed: 'error', stopped: 'warning' } as const
 const TIMER_TONES = { unknown: 'dim', running: 'accent', passed: 'success', failed: 'error' } as const
-
-const WIDE =
-  /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u
-const ZERO = /[\p{Mn}\p{Me}\p{Cf}]/u
-
-const span = (text: string, tone: Tone = 'text'): Span => ({ text, tone })
-
-function columnsOf(char: string): number {
-  return ZERO.test(char) ? 0 : WIDE.test(char) ? 2 : 1
-}
-
-/** Cuts *spans* to *width* terminal columns, ending in `…` when something was cut. */
-export function fit(spans: readonly Span[], width: number): Span[] {
-  const total = spans.reduce((sum, { text }) => sum + [...text].reduce((n, char) => n + columnsOf(char), 0), 0)
-  if (total <= width) return [...spans]
-
-  const kept: Span[] = []
-  let left = width - 1
-  for (const { text, tone } of spans) {
-    let part = ''
-    for (const char of text) {
-      left -= columnsOf(char)
-      if (left < 0) return [...kept, { text: `${part}…`, tone }]
-      part += char
-    }
-    kept.push({ text: part, tone })
-  }
-  return kept
-}
 
 function header(project: Project): Row[] {
   switch (project.state) {
@@ -121,47 +87,25 @@ function runnerRows(runner: Runner): Row[] {
   })
 }
 
-function section(title: string, rows: readonly Row[]): Row[] {
-  if (rows.length === 0) return []
-  return [{ key: `gap:${title}`, spans: [span('')] }, { key: `title:${title}`, spans: [span(title, 'title')] }, ...rows]
-}
-
-/**
- * The rows of the panel, top to bottom. While a run is active, nothing else can be started,
- * so the rows that start one carry no action. Neither does a workflow with an input that must
- * be given; the row below it shows the command to type. *logRows* limits the output lines shown.
- */
-export function panelRows(project: Project, run: Run | null, view: PanelView, logRows: number): Row[] {
+function homeRows(project: Project, run: Run | null, logRows: number): Row[] {
   const rows = header(project)
   const isBusy = isActive(run)
   if (project.state === 'ready') {
     const start = (action: Action) => (isBusy ? {} : { action })
     const width = Math.max(5, ...project.workflows.map(workflow => workflow.name.length))
-    const workflows: Row[] = project.workflows.flatMap(workflow => {
+    const workflows: Row[] = project.workflows.map(workflow => {
       const missing = requiredInputs(workflow, project.workflows)
-      const optional = Object.keys(workflow.inputs).filter(name => !missing.includes(name))
-      const isBlocked = missing.length > 0
-      const row: Row = {
+      return {
         key: `workflow:${workflow.name}`,
         spans: [
-          span(workflow.name.padEnd(width), isBusy || isBlocked ? 'dim' : 'text'),
+          span(workflow.name.padEnd(width)),
+          span(missing.length > 0 ? `  asks for ${missing.join(', ')}` : '', 'accent'),
           span(workflow.description && `  ${workflow.description}`, 'dim'),
           span(workflow.needs.length > 0 ? `  needs ${workflow.needs.join(', ')}` : '', 'dim'),
-          span(optional.length > 0 ? `  takes ${optional.join(', ')}` : '', 'dim'),
         ],
-        ...(isBlocked ? {} : start({ kind: 'run', workflow: workflow.name })),
+        action: { kind: 'open', workflow: workflow.name },
       }
-      if (!isBlocked) return [row]
-      const given = [...missing.map(name => ` --input ${name}=…`), ...(view.clean ? [' --clean'] : [])].join('')
-      return [row, { key: `inputs:${workflow.name}`, spans: [span(`  /packager:run ${workflow.name}${given}`, 'accent')] }]
     })
-    if (workflows.length > 0) {
-      workflows.push({
-        key: 'clean',
-        spans: [span(view.clean ? '[x]' : '[ ]', 'accent'), span(' run in a clean checkout of the last commit', 'dim')],
-        action: { kind: 'clean' },
-      })
-    }
     rows.push(
       ...section('Workflows', workflows),
       ...section('Packages', [
@@ -176,19 +120,25 @@ export function panelRows(project: Project, run: Run | null, view: PanelView, lo
     }
   }
   if (run !== null) rows.push(...runRows(run, logRows))
-  // Empty spans only ever carry nothing; a row keeps at least one.
-  return rows.map(row => ({ ...row, spans: row.spans.filter((part, i) => part.text !== '' || (i === 0 && row.spans.length === 1)) }))
+  return rows
 }
 
-/** The command line that an action starts, or undefined when it starts none. */
-export function actionArgs(action: Action, view: PanelView): string[] | undefined {
-  switch (action.kind) {
-    case 'run':
-      return ['run', action.workflow, view.cwd, ...(view.clean ? ['--clean'] : [])]
-    case 'build':
-    case 'ci':
-      return [action.kind, view.cwd]
-    default:
-      return undefined
-  }
+function pageRows(project: Project, run: Run | null, view: PanelView, logRows: number): Row[] {
+  const page = pageOf(view.page, project)
+  if (page.kind === 'output') return outputRows(page)
+  if (page.kind === 'workflow' && project.state === 'ready') return workflowRows(project, page.draft, view.clean, isActive(run))
+  return homeRows(project, run, logRows)
+}
+
+/**
+ * The rows of the panel's current page, top to bottom. While a run is active, nothing else can
+ * be started, so the rows that start one carry no action. *logRows* limits the output lines of
+ * the last run.
+ */
+export function panelRows(project: Project, run: Run | null, view: PanelView, logRows: number): Row[] {
+  // Empty spans only ever carry nothing; a row keeps at least one.
+  return pageRows(project, run, view, logRows).map(row => ({
+    ...row,
+    spans: row.spans.filter((part, i) => part.text !== '' || (i === 0 && row.spans.length === 1)),
+  }))
 }

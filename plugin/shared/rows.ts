@@ -1,0 +1,61 @@
+// The building blocks of the panel: rows of toned text, and what a row can do.
+
+export type Tone = 'title' | 'text' | 'dim' | 'accent' | 'success' | 'warning' | 'error'
+export type Span = { text: string; tone: Tone }
+
+/** What a text field sets: an input of the workflow, or an option of the run. */
+export type FieldRef = { input: string } | { option: 'revision' | 'container' | 'jobs' }
+/** A text field at the end of a row. *placeholder* stands in for an empty *value*. */
+export type Field = { ref: FieldRef; value: string; placeholder: string }
+
+export type Action =
+  | { kind: 'open'; workflow: string }
+  | { kind: 'back' }
+  | { kind: 'start' }
+  | { kind: 'dry-run' }
+  | { kind: 'edit'; ref: FieldRef; value: string }
+  | { kind: 'unset'; input: string }
+  | { kind: 'clean' }
+  | { kind: 'build' }
+  | { kind: 'ci' }
+  | { kind: 'stop' }
+  | { kind: 'fix' }
+
+/** *key* is unique in the panel and stays the same while the panel changes. A row has an action, a field or neither. */
+export type Row = { key: string; spans: Span[]; action?: Action; field?: Field }
+
+const WIDE =
+  /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u
+const ZERO = /[\p{Mn}\p{Me}\p{Cf}]/u
+
+/** A piece of a row in one tone. */
+export const span = (text: string, tone: Tone = 'text'): Span => ({ text, tone })
+
+function columnsOf(char: string): number {
+  return ZERO.test(char) ? 0 : WIDE.test(char) ? 2 : 1
+}
+
+/** Cuts *spans* to *width* terminal columns, ending in `…` when something was cut. */
+export function fit(spans: readonly Span[], width: number): Span[] {
+  const total = spans.reduce((sum, { text }) => sum + [...text].reduce((n, char) => n + columnsOf(char), 0), 0)
+  if (total <= width) return [...spans]
+
+  const kept: Span[] = []
+  let left = width - 1
+  for (const { text, tone } of spans) {
+    let part = ''
+    for (const char of text) {
+      left -= columnsOf(char)
+      if (left < 0) return [...kept, { text: `${part}…`, tone }]
+      part += char
+    }
+    kept.push({ text: part, tone })
+  }
+  return kept
+}
+
+/** *rows* under a title, or nothing when there are none. */
+export function section(title: string, rows: readonly Row[]): Row[] {
+  if (rows.length === 0) return []
+  return [{ key: `gap:${title}`, spans: [span('')] }, { key: `title:${title}`, spans: [span(title, 'title')] }, ...rows]
+}

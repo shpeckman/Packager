@@ -5,17 +5,18 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import { readProject } from '../../shared/packager'
+import { reduce, type PanelEvent } from '../../shared/pages'
 import type { PanelView, Project, Run } from '../types'
 import { host } from './cli'
 
 export const PANE = 'packager'
 
 const NO_PROJECT: Project = { state: 'none' }
-const NO_VIEW: PanelView = { cwd: '', clean: false }
+const NO_VIEW: PanelView = { cwd: '', clean: false, page: { kind: 'home' } }
 
 const PROJECT = atom({ plugin: 'packager', key: 'project' } as const, NO_PROJECT, { shape: 'project-3' })
 const RUN = atom({ plugin: 'packager', key: 'run' } as const, null as Run | null, { shape: 'run-1' })
-const VIEW = atom({ plugin: 'packager', key: 'view' } as const, NO_VIEW, { shape: 'view-1' })
+const VIEW = atom({ plugin: 'packager', key: 'view' } as const, NO_VIEW, { shape: 'view-2' })
 
 export async function shownProject($: EngineInterface): Promise<Project> {
   return read($, PROJECT)
@@ -39,8 +40,21 @@ export async function showFolder($: EngineInterface, cwd: string): Promise<void>
   await update($, VIEW, view => ({ ...view, cwd }))
 }
 
-export async function toggleClean($: EngineInterface): Promise<void> {
-  await update($, VIEW, view => ({ ...view, clean: !view.clean }))
+/** Applies *event* to the view and returns the step with its effect or problem. */
+export async function applyEvent($: EngineInterface, event: PanelEvent): Promise<ReturnType<typeof reduce>> {
+  const project = await shownProject($)
+  let step = reduce(await shownView($), event, project)
+  const { cwd } = step.view
+  await update($, VIEW, view => {
+    step = reduce({ ...view, cwd }, event, project)
+    return step.view
+  })
+  return step
+}
+
+/** Returns the panel to its first page. */
+export async function showHome($: EngineInterface): Promise<void> {
+  await update($, VIEW, view => ({ ...view, page: { kind: 'home' as const } }))
 }
 
 export async function folder($: EngineInterface): Promise<string> {

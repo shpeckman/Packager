@@ -172,6 +172,7 @@ test('a pressed workflow runs, and a failed run offers a fix', async ($, on) => 
   await $.command.run(typed('panel'))
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'workflow:test' })
+  await ui.press({ key: 'form:start' })
   expect(opened).toEqual([['packager', 'run', 'test', '/w']])
   await clock.settle()
   expect((await ui.find({ key: 'run' }))?.text).toMatch(/run test failed/)
@@ -183,8 +184,9 @@ test('the clean checkbox adds --clean to a run', async ($, on) => {
   const { opened } = engine(on, { pieces: [{ exit: { code: 0, signal: null } }] })
   await $.command.run(typed('panel'))
   const ui = await $.ui.mount(PANE)
-  await ui.press({ key: 'clean' })
   await ui.press({ key: 'workflow:test' })
+  await ui.press({ key: 'form:clean' })
+  await ui.press({ key: 'form:start' })
   expect(opened).toEqual([['packager', 'run', 'test', '/w', '--clean']])
   await ui.unmount()
 })
@@ -282,6 +284,14 @@ test('the run tool passes inputs as they are, also empty ones and ones with a da
   expect(opened).toEqual([['packager', 'run', 'test', '/w', '--input', 'channel=a=b c', '--input', 'note=', '--input', 'level=-1']])
 })
 
+test('a dry run asked by the agent prints without opening a run', async ($, on) => {
+  const { ran, opened } = engine(on)
+  const answer = await $.tool.run({ tool: 'mcp__packager__run', workflow: 'test', dry_run: true } as never)
+  expect(answer.deny).toBeUndefined()
+  expect(ran).toEqual([['run', 'test', '/w', '--dry-run']])
+  expect(opened).toEqual([])
+})
+
 test('the merge tool answers without opening a run', async ($, on) => {
   const { ran, opened } = engine(on)
   const answer = await $.tool.run({ tool: 'mcp__packager__merge', artifacts: ['dist/a.zip', 'dist/b.zip'] } as never)
@@ -290,14 +300,42 @@ test('the merge tool answers without opening a run', async ($, on) => {
   expect(opened).toEqual([])
 })
 
-test('the panel shows the command for a missing input and starts what has defaults', async ($, on) => {
+test('the workflow page asks for a missing input and passes the typed value', async ($, on) => {
+  const { opened, toasts } = engine(on, { workflows: WITH_INPUTS })
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  // Needs `publish`, so it asks for the input of `publish`.
+  await ui.press({ key: 'workflow:ship' })
+  await ui.press({ key: 'form:start' })
+  expect(opened).toEqual([])
+  expect(toasts.join()).toMatch(/channel/)
+
+  await ui.input({ key: 'form:input:channel', text: 'beta' })
+  await ui.press({ key: 'form:start' })
+  expect(opened).toEqual([['packager', 'run', 'ship', '/w', '--input', 'channel=beta']])
+  await ui.unmount()
+})
+
+test('a workflow with defaults starts without a value', async ($, on) => {
   const { opened } = engine(on, { workflows: WITH_INPUTS })
   await $.command.run(typed('panel'))
   const ui = await $.ui.mount(PANE)
-  expect((await ui.find({ key: 'inputs:publish' }))?.text).toMatch(/run publish --input channel=/)
-  expect((await ui.find({ key: 'inputs:ship' }))?.text).toMatch(/run ship --input channel=/)
-  expect(await ui.find({ key: 'inputs:greet' })).toBe(undefined)
   await ui.press({ key: 'workflow:greet' })
+  await ui.press({ key: 'form:start' })
   expect(opened).toEqual([['packager', 'run', 'greet', '/w']])
+  await ui.unmount()
+})
+
+test('a dry run shows its output in the panel and starts no run', async ($, on) => {
+  const { opened, ran } = engine(on, {})
+  await $.command.run(typed('panel'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'workflow:test' })
+  await ui.press({ key: 'form:dry-run' })
+  expect(opened).toEqual([])
+  expect(JSON.stringify(ran)).toMatch(/--dry-run/)
+  expect((await ui.find({ key: 'output:title' }))?.text).toMatch(/dry run of test passed/)
+  await ui.press({ key: 'output:back' })
+  expect((await ui.find({ key: 'form:title' }))?.text).toMatch(/test/)
   await ui.unmount()
 })

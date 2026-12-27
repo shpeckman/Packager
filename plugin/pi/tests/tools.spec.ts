@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { Workflow } from "../../claude/types";
 import { describe as describeProject, requiredInputs } from "../../shared/packager";
-import { argsFor, TOOLS } from "../../shared/tools";
+import { argsFor, isPrinting, NEEDS_SHELL, TOOLS } from "../../shared/tools";
 
 const call = (name: string, input: Record<string, unknown>) =>
 	argsFor(TOOLS.find((tool) => tool.name === name)!, input, "/w");
@@ -72,5 +72,18 @@ describe("required inputs", () => {
 		});
 		expect(text).toContain("input x (required)");
 		expect(text).toContain('input o: Greeting (default "hi")');
+	});
+});
+
+describe("printing runs", () => {
+	test("a dry run adds the option and counts as printing", () => {
+		expect(call("run", { workflow: "test", dry_run: true })).toEqual({ args: ["run", "test", "/w", "--dry-run"] });
+		expect(isPrinting(["run", "test", "/w", "--dry-run"])).toBe(true);
+		expect(isPrinting(["run", "test", "/w"])).toBe(false);
+	});
+
+	test("command text with shell syntax goes to the agent", () => {
+		for (const text of ["dist/*", "~/a", "'a b'", '"a"', "$X", "a?.zip", "{a,b}"]) expect(NEEDS_SHELL.test(text)).toBe(true);
+		expect(NEEDS_SHELL.test("dist/a.zip --json")).toBe(false);
 	});
 });

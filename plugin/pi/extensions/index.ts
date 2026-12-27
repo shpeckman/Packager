@@ -6,10 +6,11 @@ import { basename, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Text, type OverlayHandle } from "@earendil-works/pi-tui";
 
-import { actionArgs, type Action, type PanelView } from "../../shared/panel";
+import { reduce, type PanelEvent } from "../../shared/pages";
+import type { PanelView } from "../../shared/panel";
 import { BINARY, describe, errorOf, folderOf, isManifest, messageOf, readProject, type Output, type Project } from "../../shared/packager";
 import { fixPrompt, isActive, lastLine, report, summary, type Run } from "../../shared/run";
-import { argsFor, TOOLS, type ToolSpec } from "../../shared/tools";
+import { argsFor, isPrinting, NEEDS_SHELL, TOOLS, type ToolSpec } from "../../shared/tools";
 import { PackagerPanel, SHORTCUT } from "./panel";
 import { Runs } from "./runs";
 
@@ -17,10 +18,6 @@ const NAME = "packager";
 const READ_TIMEOUT = 30_000;
 // How long a closing session waits for Packager to remove its checkouts and containers.
 const CLEANUP_TIMEOUT = 10_000;
-
-// These need a shell, so the prompt template hands them to the agent.
-const NEEDS_SHELL = /["'\\$`]/;
-const PRINTING = new Set(["--list", "--dry-run", "--help", "-h", "--json"]);
 
 const readText = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -36,7 +33,7 @@ export default function packager(pi: ExtensionAPI): void {
 	const ended = new AbortController();
 	let context: ExtensionContext | undefined;
 	let project: Project = { state: "none" };
-	let view: PanelView = { cwd: "", clean: false };
+	let view: PanelView = { cwd: "", clean: false, page: { kind: "home" } };
 	let hasManifest = false;
 	let loaded: Promise<void> = Promise.resolve();
 	let reads = 0;
@@ -75,19 +72,34 @@ export default function packager(pi: ExtensionAPI): void {
 		redraw?.();
 	}
 
-	function act(action: Action): void {
-		if (action.kind === "clean") {
-			view = { ...view, clean: !view.clean };
-		} else if (action.kind === "stop") {
+	function act(event: PanelEvent): void {
+		const step = reduce(view, event, project);
+		view = step.view;
+		if (step.problem !== undefined) context?.ui.notify(step.problem, "warning");
+		const { effect } = step;
+		if (effect?.kind === "stop") {
 			runs.stop();
-		} else if (action.kind === "fix") {
+		} else if (effect?.kind === "fix") {
 			if (runs.current !== null) pi.sendUserMessage(fixPrompt(runs.current), { deliverAs: "followUp" });
 			focus(false);
-		} else {
-			const started = runs.launch(actionArgs(action, view) ?? [], view.cwd);
+		} else if (effect?.kind === "run") {
+			const started = runs.launch(effect.args, view.cwd);
 			if ("problem" in started) context?.ui.notify(started.problem, "warning");
+		} else if (effect?.kind === "print") {
+			void printed(effect.args, view.cwd).then(act);
 		}
 		redraw?.();
+	}
+
+	/** The result of a command that only prints, for the page that shows it. */
+	async function printed(args: string[], cwd: string): Promise<PanelEvent> {
+		try {
+			const output = await read(args, cwd);
+			const ok = output.exitCode === 0;
+			return { kind: "printed", args, ok, text: ok ? output.stdout : errorOf(output) };
+		} catch (error) {
+			return { kind: "printed", args, ok: false, text: messageOf(error) };
+		}
 	}
 
 	function focus(isFocused: boolean): void {
@@ -99,6 +111,7 @@ export default function packager(pi: ExtensionAPI): void {
 	}
 
 	function openPanel(ctx: ExtensionContext): void {
+		view = { ...view, page: { kind: "home" } };
 		void refresh();
 		void ctx.ui
 			.custom<void>(
@@ -177,7 +190,7 @@ export default function packager(pi: ExtensionAPI): void {
 			case "build":
 			case "ci": {
 				const args = name === "run" && words.length === 0 ? ["run", "--list"] : [name, ...words];
-				if (args.some((word) => PRINTING.has(word))) {
+				if (isPrinting(args)) {
 					await print(args);
 					return true;
 				}
@@ -225,7 +238,7 @@ export default function packager(pi: ExtensionAPI): void {
 			async execute(_id, params, signal, onUpdate, ctx) {
 				const made = argsFor(tool, params as Record<string, unknown>, ctx.cwd);
 				if ("problem" in made) return answer(made.problem, true);
-				if (tool.effect === "runs") {
+				if (tool.effect === "runs" && !isPrinting(made.args)) {
 					return runTool(made.args, ctx.cwd, signal, (run) => onUpdate?.(answer(`${summary(run)}\n${lastLine(run)}`)));
 				}
 				try {
@@ -249,7 +262,7 @@ export default function packager(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async (_event, ctx) => {
 		context = ctx;
-		view = { cwd: ctx.cwd, clean: false };
+		view = { cwd: ctx.cwd, clean: false, page: { kind: "home" } };
 		loaded = refresh().then(() => {
 			hasManifest = project.state === "ready" || project.state === "broken";
 		});

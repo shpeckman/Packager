@@ -194,6 +194,7 @@ export const TOOLS: readonly ToolSpec[] = [
         revision: text('Run in a temporary checkout of this commit, branch or tag.'),
         container: text('Podman image to run every step in; needs clean or revision.'),
         jobs: { type: 'integer', minimum: 1, description: 'Workflows to run at once. Default: 1.' },
+        dry_run: flag('Print the plan without running anything.'),
       },
       required: ['workflow'],
       additionalProperties: false,
@@ -214,10 +215,22 @@ export const TOOLS: readonly ToolSpec[] = [
         ...option(input, 'revision'),
         ...option(input, 'container'),
         ...(jobs === undefined ? [] : ['--jobs', String(jobs)]),
+        ...(input['dry_run'] === true ? ['--dry-run'] : []),
       ]
     },
   },
 ]
+
+/** Options that make Packager print something instead of running it. */
+const PRINTING: ReadonlySet<string> = new Set(['--list', '--dry-run', '--help', '-h', '--json'])
+
+/** Whether a command line only prints. */
+export function isPrinting(args: readonly string[]): boolean {
+  return args.some(word => PRINTING.has(word))
+}
+
+/** Matches text that only a shell reads correctly: quotes, variables and file patterns. */
+export const NEEDS_SHELL = /["'\\$`*?[{~]/
 
 /** The title of a run in the panel, such as `run test`. */
 export function runTitle(args: readonly string[]): string {
