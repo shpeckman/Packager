@@ -606,6 +606,35 @@ describe Packager do
     end
   end
 
+  it "accepts null only for fields without a default value" do
+    fields = {
+      "repository"   => true,
+      "entrypoint"   => true,
+      "description"  => false,
+      "files"        => false,
+      "dependencies" => false,
+      "workflows"    => false,
+    }
+    fields.each do |field, accepted|
+      document = JSON.parse({"name" => "demo", "version" => "1.0.0", field => nil}.to_json)
+      Packager::ManifestSchema.validate(document).empty?.should eq(accepted)
+    end
+
+    steps = [{run: ["true"], env: nil}]
+    document = JSON.parse({name: "demo", version: "1.0.0", workflows: {test: {steps: steps}}}.to_json)
+    Packager::ManifestSchema.validate(document).should_not be_empty
+  end
+
+  it "names the accepted forms of a wrong repository" do
+    with_project do |root|
+      create_project(root)
+      File.write(File.join(root, "packager.json"), %({"name":"demo","version":"1.0.0","files":["README.md"],"repository":"not a repo"}))
+      expect_raises(Packager::Error, "repository must be written as OWNER/NAME") do
+        Packager::Builder.new(root)
+      end
+    end
+  end
+
   it "prints the embedded skill document through the CLI" do
     output = IO::Memory.new
     error = IO::Memory.new
