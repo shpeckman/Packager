@@ -53,11 +53,14 @@ The `.run` artifact embeds the complete `tar.gz` payload. It does not need Packa
 ./my-app-1.2.0.run
 ./my-app-1.2.0.run --prefix "$HOME/.local"
 ./my-app-1.2.0.run --force
+./my-app-1.2.0.run --uninstall
 ```
 
 The configured prefix must be absolute. Installation copies package paths below that prefix. For example, `bin/my-app` becomes `/opt/my-app/bin/my-app` with the example configuration. Use suitable privileges for system directories.
 
-The installer records its files with their SHA-256 in `share/packager/NAME.receipt` below the prefix. Installing again or upgrading replaces recorded files that are unchanged. If other files exist at the same paths, or recorded ones were edited, the installer lists them and stops without changing anything; `--force` replaces them. Files identical to the packaged ones are accepted, so an interrupted installation can be repeated. Installations by Packager 0.12.0 and older have no receipt, so their first upgrade needs `--force`. Files that a new version no longer contains stay on disk. A directory in the place of a packaged file always stops the installation.
+The installer records its files with their SHA-256 in `share/packager/NAME.receipt` below the prefix. Installing again or upgrading replaces recorded files that are unchanged. If other files exist at the same paths, or recorded ones were edited, the installer lists them and stops without changing anything; `--force` replaces them. Files identical to the packaged ones are accepted, so an interrupted installation can be repeated. Installations by Packager 0.12.0 and older have no receipt, so their first upgrade needs `--force`. Recorded files that a new version no longer contains are removed, with the directories that this leaves empty. A directory in the place of a packaged file always stops the installation.
+
+`--uninstall` removes the recorded files, the receipt, and the directories that the installer created and that are now empty. It uses only the receipt, so the installer of any version works; pass the same `--prefix`. Neither an upgrade nor `--uninstall` removes files that were changed since the installation or that another package has recorded; changed ones are listed.
 
 In a prefix that several programs share, such as `/usr/local` or `~/.local`, a `README.md` or `LICENSE` at the package root collides with that of another program. Map such files to `share/doc/NAME/` with `dependencies.files` instead of selecting them in `files`.
 

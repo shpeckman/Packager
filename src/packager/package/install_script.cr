@@ -55,7 +55,7 @@ module Packager
           fi
           case $argument in
             --prefix) has_prefix=1 expects_prefix=1 ;;
-            --help | --list | --verify) installs= ;;
+            --help | --list | --uninstall | --verify) installs= ;;
           esac
         done
         if [ -z "$has_prefix" ]; then
@@ -126,7 +126,7 @@ module Packager
         io.puts "#!/bin/sh"
         io.puts MARKER
         io.puts "# Installs #{manifest.name} #{manifest.version} from #{host.url}."
-        io.puts "# Options are passed on: --prefix DIRECTORY, --force, --list, --verify, --help."
+        io.puts "# Options are passed on: --prefix DIRECTORY, --force, --uninstall, --list, --verify, --help."
         io.puts "set -eu"
         io.puts
         io.puts "name=#{quote(manifest.name)}"

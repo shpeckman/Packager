@@ -46,7 +46,7 @@ Important behavior:
 - The output directory is excluded automatically and cannot be the project root.
 - `entrypoint` is optional but must identify a selected executable.
 - Sources must stay inside the canonical project root. Symbolic links, including symlinked ancestors, are rejected.
-- The installer records its files in `share/packager/NAME.receipt` below the prefix and replaces unchanged recorded files on upgrades. It stops when other or edited files exist at its paths, unless they are identical to the packaged ones; `--force` replaces them. Check the listed files before using it. Installations by Packager 0.12.0 and older have no receipt, so their first upgrade needs `--force`. Files dropped by a new version stay on disk. For a shared prefix such as `/usr/local` or `~/.local`, do not select `README.md` or `LICENSE` in `files`; map them to `share/doc/NAME/` with `dependencies.files` and `bundle: true`.
+- The installer records its files in `share/packager/NAME.receipt` below the prefix and replaces unchanged recorded files on upgrades. It stops when other or edited files exist at its paths, unless they are identical to the packaged ones; `--force` replaces them. Check the listed files before using it. Installations by Packager 0.12.0 and older have no receipt, so their first upgrade needs `--force`. Upgrades remove unchanged recorded files that the new version dropped; `--uninstall` removes all unchanged recorded files. Changed files stay and are listed. For a shared prefix such as `/usr/local` or `~/.local`, do not select `README.md` or `LICENSE` in `files`; map them to `share/doc/NAME/` with `dependencies.files` and `bundle: true`.
 - Dependency mappings are optional and explicit. Do not bundle source libraries already compiled into a binary.
 
 ## Packaging actions
@@ -169,7 +169,7 @@ Install a packaged application without global changes:
 ./dist/my-app-1.0.0.run --prefix "$HOME/.local"
 ```
 
-The installer supports `--list`, `--verify`, `--prefix`, and `--force`. It validates the embedded archive before installation, rejects absolute archive paths, traversal, and existing symbolic links in destination paths, stops before any change when a directory is not writable, installs stable modes regardless of the caller's umask, and leaves the mode and owner of existing directories unchanged. Do not install into trees writable by untrusted users.
+The installer supports `--list`, `--verify`, `--prefix`, `--force`, and `--uninstall`. It validates the embedded archive before installation, rejects absolute archive paths, traversal, and existing symbolic links in destination paths, stops before any change when a directory is not writable, installs stable modes regardless of the caller's umask, and leaves the mode and owner of existing directories unchanged. Do not install into trees writable by untrusted users.
 
 Install Packager itself from a published release:
 

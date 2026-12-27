@@ -33,12 +33,14 @@ module Packager
       usage() {
         cat <<EOF
       Usage: $program [--prefix DIRECTORY] [--force]
+             $program --uninstall [--prefix DIRECTORY]
              $program --list
              $program --verify
 
       Install #{manifest.name} #{manifest.version}.
         --prefix DIRECTORY  Override the configured absolute installation prefix
         --force             Replace changed files and files of other origin
+        --uninstall         Remove the unchanged files of the recorded installation
         --list              List packaged files without installing
         --verify            Verify the embedded archive without installing
         --help              Show this help
@@ -57,6 +59,10 @@ module Packager
             ;;
           --force)
             force=true
+            shift
+            ;;
+          --uninstall)
+            mode=uninstall
             shift
             ;;
           --list)
@@ -78,6 +84,11 @@ module Packager
             ;;
         esac
       done
+
+      if [ "$mode" = uninstall ] && [ "$force" = true ]; then
+        echo "$program: --force cannot be used with --uninstall, which keeps changed files" >&2
+        exit 2
+      fi
 
       # A trailing slash would hide that the prefix is a symbolic link.
       while [ "$prefix" != / ] && [ "${prefix%/}" != "$prefix" ]; do
@@ -182,7 +193,66 @@ module Packager
         [ "$sum" = "$expected" ]
       }
 
-      # Records the installed files. Files that only the previous version had stay recorded.
+      # Succeeds when another package has recorded the file that owned() checked last.
+      shared() {
+        for other in "$prefix"/share/packager/*.receipt; do
+          [ "$other" != "$prefix/$receipt" ] && [ -f "$other" ] || continue
+          if grep -Fxq -e "f $sum $1" "$other"; then
+            return 0
+          fi
+        done
+        return 1
+      }
+
+      # Removes the recorded files that are not in the entries of this package. Changed
+      # files stay and are listed; files that cannot be removed stay recorded.
+      remove_files() {
+        while IFS= read -r entry; do
+          case "$entry" in
+            "f "*) ;;
+            *) continue ;;
+          esac
+          relative=${entry#f * }
+          if grep -Fxq -e "f $relative/" "$work/entries"; then
+            continue
+          fi
+          existing=$prefix/$relative
+          if [ ! -L "$existing" ] && { [ ! -e "$existing" ] || [ -d "$existing" ]; }; then
+            continue
+          fi
+          if ! safe "$relative" || ! owned "$relative"; then
+            printf '  %s\\n' "$existing" >> "$work/changed"
+          elif ! shared "$relative" && ! rm -f "$prefix/$relative"; then
+            printf '%s\\n' "$entry" >> "$work/files"
+          fi
+        done < "$work/receipt"
+        if [ -s "$work/changed" ]; then
+          {
+            echo "$program: these files were changed and stay:"
+            cat "$work/changed"
+          } >&2
+        fi
+      }
+
+      # Removes the recorded directories that are empty, the deepest first.
+      remove_directories() {
+        sort -r "$work/receipt" | while IFS= read -r entry; do
+          case "$entry" in
+            "d "*) ;;
+            *) continue ;;
+          esac
+          if grep -Fxq -e "$entry" "$work/entries"; then
+            continue
+          fi
+          relative=${entry#d }
+          relative=${relative%/}
+          if safe "$relative"; then
+            rmdir "$prefix/$relative" 2>/dev/null || :
+          fi
+        done
+      }
+
+      # Records the installed files, and the directories that an installation created.
       write_receipt() {
         safe "$receipt" && safe "$receipt.new" && [ ! -d "$prefix/$receipt" ] || return 1
         command -v sha256sum >/dev/null 2>&1 || return 1
@@ -194,11 +264,9 @@ module Packager
         done
         while IFS= read -r entry; do
           case "$entry" in
-            "d "*) printf '%s\\n' "$entry" >> "$work/directories" ;;
-            "f "*)
-              relative=${entry#f * }
-              if ! grep -Fxq -e "f $relative/" "$work/entries" && safe "$relative" && [ -f "$prefix/$relative" ]; then
-                printf '%s\\n' "$entry" >> "$work/files"
+            "d "*)
+              if [ -d "$prefix/${entry#d }" ]; then
+                printf '%s\\n' "$entry" >> "$work/directories"
               fi
               ;;
           esac
@@ -239,7 +307,32 @@ module Packager
         payload | tar -xzf - -C "$prefix"
       }
 
-      if ! command -v tar >/dev/null 2>&1; then
+      # Checks the prefix, creates the workspace and loads the previous receipt.
+      prepare() {
+        case "$prefix" in
+          /*) ;;
+          *)
+            echo "$program: installation prefix must be absolute: $prefix" >&2
+            exit 2
+            ;;
+        esac
+        if ! work=$(mktemp -d "${TMPDIR:-/tmp}/packager-installer.XXXXXXXX"); then
+          echo "$program: cannot create a private installer workspace" >&2
+          exit 1
+        fi
+        trap 'rm -rf "$work"' EXIT
+        trap 'exit 1' HUP INT TERM
+        if [ -L "$prefix" ]; then
+          echo "$program: installation prefix must not be a symbolic link: $prefix" >&2
+          exit 1
+        fi
+        load_receipt
+        for list in directories files entries conflicts changed; do
+          : > "$work/$list"
+        done
+      }
+
+      if [ "$mode" != uninstall ] && ! command -v tar >/dev/null 2>&1; then
         echo "$program: required tool not found: tar" >&2
         exit 1
       fi
@@ -265,19 +358,7 @@ module Packager
               exit 1
             fi
           fi
-          case "$prefix" in
-            /*) ;;
-            *)
-              echo "$program: installation prefix must be absolute: $prefix" >&2
-              exit 2
-              ;;
-          esac
-          if ! work=$(mktemp -d "${TMPDIR:-/tmp}/packager-installer.XXXXXXXX"); then
-            echo "$program: cannot create a private installer workspace" >&2
-            exit 1
-          fi
-          trap 'rm -rf "$work"' EXIT
-          trap 'exit 1' HUP INT TERM
+          prepare
           if ! payload | tar -tzf - >/dev/null; then
             if ! command -v gzip >/dev/null 2>&1; then
               echo "$program: required tool not found: gzip" >&2
@@ -286,15 +367,7 @@ module Packager
             echo "$program: embedded archive is invalid; installation aborted" >&2
             exit 1
           fi
-          if [ -L "$prefix" ]; then
-            echo "$program: installation prefix must not be a symbolic link: $prefix" >&2
-            exit 1
-          fi
-          load_receipt
-          : > "$work/directories"
-          : > "$work/files"
           entries > "$work/entries"
-          : > "$work/conflicts"
           while IFS= read -r entry; do
             relative=${entry#? }
             relative=${relative%/}
@@ -324,10 +397,32 @@ module Packager
             echo "$program: the installation in $prefix is incomplete; run the installer again, with --force if it lists existing files" >&2
             exit 1
           fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            remove_files
+            remove_directories
+          fi
           if ! write_receipt; then
             echo "$program: cannot record the installation in $prefix/$receipt; upgrades will need --force" >&2
           fi
           echo "Installed #{manifest.name} #{manifest.version} to $prefix"
+          ;;
+        uninstall)
+          if ! command -v sha256sum >/dev/null 2>&1; then
+            echo "$program: required tool not found: sha256sum" >&2
+            exit 1
+          fi
+          prepare
+          if [ ! -s "$work/receipt" ]; then
+            echo "$program: no installation of #{manifest.name} is recorded in $prefix; nothing was removed" >&2
+            exit 1
+          fi
+          remove_files
+          if [ -s "$work/files" ] || ! rm -f "$prefix/$receipt"; then
+            echo "$program: #{manifest.name} is not completely removed from $prefix; rerun with suitable permissions" >&2
+            exit 1
+          fi
+          remove_directories
+          echo "Uninstalled #{manifest.name} from $prefix"
           ;;
       esac
       exit 0
