@@ -22,7 +22,7 @@ mv "$dir/code.new" "$dir/code"
 exec >/dev/null 2>&1
 wait
 rm -rf "$dir"
-`
+`;
 
 // Without the tools of util-linux and coreutils the command runs directly.
 const SHELL = `
@@ -40,9 +40,9 @@ until [ -s "$dir/code" ]; do
   [ -s "$dir/code" ] || sleep 0.02
 done
 exit "$(cat "$dir/code")"
-`
+`;
 
 /** Returns the arguments that start *command* so that it can finish its cleanup after Claude has exited. */
 export function detached(command: readonly string[]): string[] {
-  return ['sh', '-c', SHELL, 'packager-launcher', GUARD, ...command]
+  return ["sh", "-c", SHELL, "packager-launcher", GUARD, ...command];
 }
