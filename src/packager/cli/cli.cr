@@ -11,19 +11,21 @@ module Packager
       packager check [PROJECT] [--config PATH] [--json]
       packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--platform PLATFORM] [--json]
       packager ci [PROJECT] [--tag TAG] [--reproducible] [BUILD OPTIONS]
-      packager run NAME [PROJECT] [--input NAME=VALUE]... [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N] [--container IMAGE] [--status]
+      packager run NAME [PROJECT] [--input NAME=VALUE]... [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N] [--container IMAGE | --no-container] [--[no-]status] [--no-user-config]
       packager run --list [PROJECT] [--config PATH] [--json]
-      packager hook install NAME [PROJECT] [--input NAME=VALUE]... [--config PATH] [--jobs N] [--container IMAGE] [--status]
-      packager hook install --rules [PROJECT] [--input NAME=VALUE]... [--config PATH] [--jobs N] [--container IMAGE] [--status]
-      packager hook uninstall [PROJECT]
+      packager hook install NAME [PROJECT] [--input NAME=VALUE]... [--config PATH] [--jobs N] [--container IMAGE | --no-container] [--[no-]status]
+      packager hook install --rules [PROJECT] [--input NAME=VALUE]... [--config PATH] [--jobs N] [--container IMAGE | --no-container] [--[no-]status]
+      packager hook install --pre-commit [PROJECT]
+      packager hook uninstall [--pre-commit] [PROJECT]
       packager hook show [PROJECT] [--json]
-      packager timer install NAME [PROJECT] --schedule WHEN [--input NAME=VALUE]... [--config PATH] [--clean] [--revision REV] [--jobs N] [--container IMAGE] [--status]
+      packager timer install NAME [PROJECT] --schedule WHEN [--input NAME=VALUE]... [--config PATH] [--clean] [--revision REV] [--jobs N] [--container IMAGE | --no-container] [--[no-]status] [--no-user-config]
       packager timer uninstall NAME [PROJECT]
       packager timer list [--json]
-      packager runner install NAME [PROJECT] [--input NAME=VALUE]... [--branch BRANCH]... [--remote REMOTE] [--interval SECONDS] [--config PATH] [--jobs N] [--container IMAGE] [--status]
+      packager runner install NAME [PROJECT] [--input NAME=VALUE]... [--branch BRANCH]... [--remote REMOTE] [--interval SECONDS] [--config PATH] [--jobs N] [--container IMAGE | --no-container] [--[no-]status]
       packager runner uninstall NAME [PROJECT]
       packager runner list [--json]
       packager schema [--output PATH]
+      packager config [--schema]
       packager skill
       packager inspect ARTIFACT [--json]
       packager verify ARTIFACT... [--require-checksum]
@@ -100,8 +102,18 @@ module Packager
       getter? json = false
       getter? dry_run = false
       getter? help = false
-      getter? status = false
-      getter jobs = 1
+
+      def status? : Bool
+        @status || false
+      end
+
+      @status : Bool? = nil
+
+      def jobs : Int32
+        @jobs || 1
+      end
+
+      @jobs : Int32? = nil
       # The values given with `--input`.
       getter inputs = {} of String => String
       # The commit to run in a temporary checkout, or `nil` for the project as it is.
@@ -112,6 +124,8 @@ module Packager
       @config : String? = nil
       # The image for the containers of the steps, or `nil` to run them directly.
       @image : String? = nil
+      @image_given = false
+      @ignore_config = false
 
       # Registers the options of the run command.
       def register(options : OptionParser) : Nil
@@ -125,15 +139,21 @@ module Packager
       def register_unattended(options : OptionParser) : Nil
         options.on("--clean", "Run in a temporary checkout of the last commit") { @revision ||= "HEAD" }
         options.on("--revision REV", "Run in a temporary checkout of REV; implies --clean") { |value| @revision = value }
+        options.on("--no-user-config", "Ignore the user configuration") { @ignore_config = true }
         register_common(options)
       end
 
       # Registers the options that a push hook accepts too.
       def register_common(options : OptionParser) : Nil
         options.on("--status", "Set the commit status on GitHub (gh) or GitLab (glab)") { @status = true }
+        options.on("--no-status", "Set no commit status, whatever the user configuration says") { @status = false }
+        options.on("--no-container", "Run on the host, whatever the user configuration says") do
+          @image = nil
+          @image_given = true
+        end
         options.on("-j N", "--jobs N", "Run up to N jobs at once (default: 1)") do |value|
           @jobs = value.to_i? || 0
-          raise Error.new("--jobs must be a whole number of at least 1: #{value.inspect}") if @jobs < 1
+          raise Error.new("--jobs must be a whole number of at least 1: #{value.inspect}") if jobs < 1
         end
         options.on("--input NAME=VALUE", "Set an input of the workflow; may be repeated") do |value|
           name, separator, given = value.partition('=')
@@ -145,9 +165,26 @@ module Packager
           # podman would read it as an option.
           raise Error.new("--container must name an image: #{value.inspect}") if value.blank? || value.starts_with?('-')
           @image = value
+          @image_given = true
         end
         options.on("--config PATH", "Manifest path relative to the project") { |value| @config = value }
         options.on("-h", "--help", "Show this help") { @help = true }
+      end
+
+      # Fills the options that were not given from the user configuration. The
+      # container and the commit status apply only to a *checkout*; the block
+      # returns the repository that would receive the status.
+      def apply_user_config(checkout : Bool, & : -> Repository?) : Nil
+        return if @ignore_config
+        config = Config.load
+        merge(config)
+        return unless checkout
+        @image = config.run.container unless @image_given
+        @status = true if @status.nil? && config.run.status && yield
+      end
+
+      protected def merge(config : Config) : Nil
+        @jobs ||= config.run.jobs
       end
 
       # Raises `Error` when `--container` would give the steps the project itself.
@@ -183,9 +220,9 @@ module Packager
       def common_arguments(project : String) : Array(String)
         arguments = [] of String
         committed_config(project).try { |path| arguments << "--config" << path }
-        arguments << "--jobs" << @jobs.to_s if @jobs > 1
+        arguments << "--jobs" << jobs.to_s if jobs > 1
         @image.try { |image| arguments << "--container" << image }
-        arguments << "--status" if @status
+        arguments << "--status" if status?
         arguments.concat(input_arguments)
       end
 
@@ -193,12 +230,12 @@ module Packager
       # same options for *project* from any working directory.
       def unattended_arguments(project : String) : Array(String)
         if revision = @revision
-          return ["--revision", revision] + common_arguments(project)
+          return ["--no-user-config", "--revision", revision] + common_arguments(project)
         end
-        arguments = [] of String
+        arguments = ["--no-user-config"]
         # Without a checkout the manifest may be outside the repository, or there may be none.
         @config.try { |path| arguments << "--config" << File.expand_path(path, File.realpath(project)) }
-        arguments << "--jobs" << @jobs.to_s if @jobs > 1
+        arguments << "--jobs" << jobs.to_s if jobs > 1
         arguments.concat(input_arguments)
       end
 
@@ -208,7 +245,7 @@ module Packager
 
       # Returns the repository whose commit gets the status, or `nil` without `--status`.
       def status_repository(project : String) : Repository?
-        return unless @status
+        return unless status?
         raise Error.new("--status requires --clean or --revision, so that the status describes a commit") unless @revision
         Repository.resolve(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub or gitlab.com")
       end
@@ -236,8 +273,16 @@ module Packager
     private class RunnerSettings < RunSettings
       @remote : String? = nil
       @branches = [] of String
-      @interval = Runner::DEFAULT_INTERVAL
-      getter interval
+      @interval : Time::Span? = nil
+
+      def interval : Time::Span
+        @interval || Runner::DEFAULT_INTERVAL
+      end
+
+      protected def merge(config : Config) : Nil
+        super
+        @interval ||= config.runner.interval
+      end
 
       # Registers all options of a runner.
       def register_runner(options : OptionParser) : Nil
@@ -290,7 +335,7 @@ module Packager
       def runner_arguments(project : String, remote : RemoteBranches, branches : Array(String)) : Array(String)
         arguments = ["--remote", remote.remote]
         branches.each { |branch| arguments << "--branch" << branch }
-        arguments << "--interval" << @interval.total_seconds.to_i.to_s unless @interval == Runner::DEFAULT_INTERVAL
+        arguments << "--interval" << interval.total_seconds.to_i.to_s unless interval == Runner::DEFAULT_INTERVAL
         arguments + common_arguments(project)
       end
 
@@ -308,6 +353,7 @@ module Packager
       @stdin : IO = STDIN,
       @packager : String = Process.executable_path || "packager",
     )
+      @exit_status = 0
     end
 
     # Runs the command and returns a process exit status.
@@ -337,6 +383,8 @@ module Packager
         runner(args)
       when "schema"
         schema(args)
+      when "config"
+        config(args)
       when "skill"
         skill(args)
       when "inspect"
@@ -348,7 +396,7 @@ module Packager
       else
         raise Error.new("unknown command #{command.inspect}; run `packager --help`")
       end
-      0
+      @exit_status
     rescue ex : Interrupted
       @stderr.puts("packager: #{ex.message}")
       ex.exit_status
@@ -387,6 +435,7 @@ module Packager
       project = args[0]? || "."
       interactive = STDIN.tty? && STDERR.tty? if interactive.nil?
       Gum.ensure_available! if interactive
+      formats = Config.load.init.formats || Builder::FORMATS
       Dir.mkdir_p(project)
       root = File.realpath(project)
       config = ManifestFile.find(root)
@@ -402,10 +451,10 @@ module Packager
       end
       package_name = name.as?(String) || default_name(root)
       manifest = if interactive
-                   InteractiveInit.new(Gum.new).manifest(package_name, version)
+                   InteractiveInit.new(Gum.new).manifest(package_name, version, formats)
                  else
                    Manifest.new(package_name, version).tap do |defaults|
-                     defaults.formats = Builder::FORMATS.dup
+                     defaults.formats = formats.dup
                      defaults.files = DefaultSelection::FILES.dup
                    end
                  end
@@ -511,6 +560,11 @@ module Packager
         raise Error.new("--input cannot be combined with --list") if settings.list? && !settings.inputs.empty?
         if settings.status? && (settings.list? || settings.dry_run?)
           raise Error.new("--status cannot be combined with --list or --dry-run")
+        end
+        unless settings.list?
+          settings.apply_user_config(checkout: !settings.revision.nil?) do
+            configured_repository(project) unless settings.dry_run?
+          end
         end
         settings.check_container!
         repository = settings.status_repository(project)
@@ -626,10 +680,13 @@ module Packager
       when "report"
         # Started in the background by pre-push.
         report_status(args)
+      when "pre-commit"
+        pre_commit(args)
       when nil, "--help", "-h"
         @stdout.puts "Usage: packager hook install NAME [PROJECT] [OPTIONS]"
         @stdout.puts "       packager hook install --rules [PROJECT] [OPTIONS]"
-        @stdout.puts "       packager hook uninstall [PROJECT]"
+        @stdout.puts "       packager hook install --pre-commit [PROJECT]"
+        @stdout.puts "       packager hook uninstall [--pre-commit] [PROJECT]"
         @stdout.puts "       packager hook show [PROJECT] [--json]"
       else
         raise Error.new("unknown hook command #{action.inspect}; use packager hook install, uninstall or show")
@@ -639,14 +696,25 @@ module Packager
     private def install_hook(args : Array(String)) : Nil
       settings = RunSettings.new
       rules = false
+      pre_commit = false
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager hook install NAME [PROJECT] [OPTIONS]\n       packager hook install --rules [PROJECT] [OPTIONS]"
+        options.banner = "Usage: packager hook install NAME [PROJECT] [OPTIONS]\n       packager hook install --rules [PROJECT] [OPTIONS]\n       packager hook install --pre-commit [PROJECT]"
         options.on("--rules", "Run the workflows that the manifest's pushes select for each pushed ref") { rules = true }
+        options.on("--pre-commit", "Run the commands of the user configuration before each commit") { pre_commit = true }
         settings.register_common(options)
       end
       parser.parse(args)
       if settings.help?
         @stdout.puts parser
+        return
+      end
+
+      if pre_commit
+        raise Error.new("--pre-commit cannot be combined with --rules") if rules
+        raise Error.new("--pre-commit accepts only a project directory") if args.size > 1
+        path = PreCommitHook.install(args[0]? || ".", @packager)
+        @stdout.puts("installed #{path}")
+        @stdout.puts("commits now run the pre_commit commands of #{Config.path}")
         return
       end
 
@@ -656,6 +724,7 @@ module Packager
       end
       raise Error.new("hook install accepts at most one project directory") if args.size > 1
       project = args[0]? || "."
+      settings.apply_user_config(checkout: true) { configured_repository(project) }
 
       # Reports an unknown workflow now instead of at the next push.
       settings.open(project, @stdout, @stderr) do |workspace|
@@ -703,8 +772,10 @@ module Packager
 
     private def uninstall_hook(args : Array(String)) : Nil
       help = false
+      pre_commit = false
       parser = OptionParser.new do |options|
-        options.banner = "Usage: packager hook uninstall [PROJECT]"
+        options.banner = "Usage: packager hook uninstall [--pre-commit] [PROJECT]"
+        options.on("--pre-commit", "Remove the pre-commit hook instead of the push hook") { pre_commit = true }
         options.on("-h", "--help", "Show this help") { help = true }
       end
       parser.parse(args)
@@ -713,7 +784,9 @@ module Packager
         return
       end
       raise Error.new("hook uninstall accepts at most one project directory") if args.size > 1
-      @stdout.puts("removed #{PushHook.uninstall(args[0]? || ".")}")
+      project = args[0]? || "."
+      path = pre_commit ? PreCommitHook.uninstall(project) : PushHook.uninstall(project)
+      @stdout.puts("removed #{path}")
     end
 
     private def show_hook(args : Array(String)) : Nil
@@ -730,6 +803,15 @@ module Packager
 
       hook = PushHook.installed(args[0]? || ".")
       return @stdout.puts(hook_json(hook)) if json
+      if installed = PreCommitHook.installed(args[0]? || ".")
+        path, origin = installed
+        @stdout.puts(path)
+        case origin
+        in .packager? then @stdout.puts("  runs      pre_commit of #{Config.path}")
+        in .changed?  then @stdout.puts("  note      the hook was changed after its installation")
+        in .foreign?  then @stdout.puts("  note      the hook was not installed by Packager")
+        end
+      end
       return @stdout.puts("no push hook is installed") unless hook
       @stdout.puts(hook.path)
       case hook.origin
@@ -788,6 +870,7 @@ module Packager
       raise Error.new("timer install accepts --schedule only once") if schedules.size > 1
       schedule = schedules.first?.presence || raise Error.new("timer install requires --schedule, for example --schedule daily")
       project = args[0]? || "."
+      settings.apply_user_config(checkout: !settings.revision.nil?) { configured_repository(project) }
       settings.check_container!
       settings.status_repository(project)
       # Reports an unknown workflow now rather than at the first run.
@@ -878,6 +961,7 @@ module Packager
       # Reports an unknown workflow now rather than at the next commit.
       settings.open(project, @stdout, @stderr) { |workspace| WorkflowPlan.new(workspace.builder.manifest.workflows, name, settings.inputs) }
       remote = settings.remote(project, name, Cancellation.new)
+      settings.apply_user_config(checkout: true) { remote.repository }
       settings.status_repository(remote)
       branches = settings.existing_branches(remote)
       Cancellation.trap { |cancellation| settings.pull_image(@stderr, cancellation) }
@@ -1100,6 +1184,51 @@ module Packager
     # Keeps stdout free for the JSON document.
     private def log(json : Bool) : IO
       json ? @stderr : @stdout
+    end
+
+    # Runs the user's pre-commit commands in the repository of the working directory.
+    private def pre_commit(args : Array(String)) : Nil
+      raise Error.new("hook pre-commit accepts no arguments") unless args.empty?
+      commands = Config.load.pre_commit
+      root = Git.locate(".")[0]
+      Cancellation.trap do |cancellation|
+        @exit_status = PreCommitHook.run(root, commands, cancellation, @stderr)
+      end
+    end
+
+    # Returns the repository whose commit status a configured `run.status` sets,
+    # or `nil` when *project* has no remote on a supported host.
+    private def configured_repository(project : String) : Repository?
+      Repository.resolve(Git.push_url(project))
+    rescue Error
+      nil
+    end
+
+    private def config(args : Array(String)) : Nil
+      help = false
+      schema = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager config [--schema]"
+        options.on("--schema", "Print the JSON Schema of the user configuration") { schema = true }
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      return @stdout.puts(parser) if help
+      raise Error.new("config accepts no arguments") unless args.empty?
+      return @stdout.puts(ConfigSchema.document.to_pretty_json) if schema
+
+      config = Config.load
+      note = " (not present, defaults apply)" unless File.exists?(Config.path)
+      @stdout.puts("#{Config.path}#{note}")
+      commands = config.pre_commit.map { |command| Process.quote(command) }
+      {
+        "run.jobs"        => (config.run.jobs || 1).to_s,
+        "run.container"   => config.run.container || "none",
+        "run.status"      => (config.run.status || false).to_s,
+        "runner.interval" => "#{(config.runner.interval || Runner::DEFAULT_INTERVAL).total_seconds.to_i}s",
+        "init.formats"    => (config.init.formats || Builder::FORMATS).join(", "),
+        "pre_commit"      => commands.empty? ? "none" : commands.join("\n" + " " * 19),
+      }.each { |field, value| @stdout.puts("  #{field.ljust(15)}  #{value}") }
     end
 
     private def schema(args : Array(String)) : Nil

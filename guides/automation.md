@@ -11,6 +11,7 @@ packager hook install test --jobs 4 --status
 - The newest commit of each pushed branch or tag is tested in a clean checkout, not every commit in between. A failed workflow stops the push. Deleted branches and tags are skipped.
 - With `--status`, a background process waits up to about ten minutes for the commits to appear on GitHub or GitLab and then marks the tested ones as passed. Problems are logged to `packager-status.log` in the Git directory. A stopped push sends no status, because the server does not have the commit.
 - The hook stores the path of the `packager` executable and the given options. Run the command again to change them. `packager hook uninstall` removes the hook, `packager hook show` tells what is installed.
+- `packager hook install --pre-commit` runs [your own commands](configuration.md#pre-commit-commands) before each commit.
 - Installing and uninstalling leave a `pre-push` hook alone that Packager did not install or that was changed since. Hook directories shared through the global or system Git configuration are refused.
 - `git push --no-verify` skips the hook, so it does not replace checks that the server enforces.
 

@@ -55,6 +55,7 @@ packager run test
 - [Manifest](guides/manifest.md): files, dependencies, packaging actions, platforms, reproducibility
 - [Workflows](guides/workflows.md): caching, matrix, parallel jobs, secrets, containers
 - [Run workflows automatically](guides/automation.md): push hook, timers, runner
+- [User configuration](guides/configuration.md): personal defaults and pre-commit commands
 - [Continuous integration](guides/ci.md): GitHub Actions, GitLab CI, Tangled
 - [Publish your project](guides/publishing.md): curl installer for your project, `.run` installer
 - [Commands](guides/commands.md): every command and its options

@@ -121,7 +121,7 @@ describe "timers" do
       output.should contain("installed #{timer}\n")
       File.read(timer).should contain("\nOnCalendar=Mon..Fri 09:00\nPersistent=true\n")
       service = File.read(project.units(".service").first)
-      service.should contain(%(\nExecStart=":/opt/packager" "run" "--jobs" "2" "test" "#{project.path}"\n))
+      service.should contain(%(\nExecStart=":/opt/packager" "run" "--no-user-config" "--jobs" "2" "test" "#{project.path}"\n))
       service.should contain(%(\nEnvironment="PATH=#{project.root}/fake-bin:))
       project.calls.should eq(["--user daemon-reload", "--user enable #{unit}", "--user stop #{unit}", "--user clean --what=state #{unit}", "--user start #{unit}"])
     end
@@ -131,7 +131,7 @@ describe "timers" do
     with_timers(%(a "b" \\ $HOME %h)) do |project|
       project.install("--schedule", "daily")
       service = File.read(project.units(".service").first)
-      service.should contain(%(\nExecStart=":/opt/packager" "run" "test" "#{File.dirname(project.path)}) + %q(/a \"b\" \\ $HOME %%h") + "\n")
+      service.should contain(%(\nExecStart=":/opt/packager" "run" "--no-user-config" "test" "#{File.dirname(project.path)}) + %q(/a \"b\" \\ $HOME %%h") + "\n")
       project.cli("timer", "list")[1].should contain("test in #{project.path}\n")
     end
     with_timers("line\nbreak") do |project|
@@ -153,7 +153,7 @@ describe "timers" do
     with_timers do |project|
       project.commit
       project.install("--schedule", "daily", "--clean", "--config", "packager.yml")
-      File.read(project.units(".service").first).should contain(%("run" "--revision" "HEAD" "--config" "packager.yml" "test"))
+      File.read(project.units(".service").first).should contain(%("run" "--no-user-config" "--revision" "HEAD" "--config" "packager.yml" "test"))
       project.install("--schedule", "daily", "--clean", "--status")
       File.read(project.units(".service").first).lines.find!(&.starts_with?("ExecStart=")).should contain(%("--status"))
     end
@@ -380,6 +380,29 @@ describe "timers" do
         timer["last_run"].should eq(last_run)
         timer["missing"].should eq(false)
       end
+    end
+  end
+end
+
+describe "timer with a user configuration" do
+  it "keeps the settings of its installation" do
+    with_project do |root|
+      project = TimerProject.new(root)
+      config = File.join(root, "config/packager/config.yml")
+      Dir.mkdir_p(File.dirname(config))
+      File.write(config, "run: {jobs: 4, container: example.invalid/image}\n")
+      units = File.join(root, "config/systemd/user/*.service")
+
+      project.cli("timer", "install", "test", project.path, "--schedule", "daily")[0].should eq 0
+      unit = File.read(Dir.glob(units).first)
+      unit.should contain "--no-user-config"
+      unit.should match /--jobs\W+4/
+      unit.should_not contain "--container"
+
+      project.cli("timer", "install", "test", project.path, "--schedule", "daily", "--jobs", "1")[0].should eq 0
+      unit = File.read(Dir.glob(units).first)
+      unit.should contain "--no-user-config"
+      unit.should_not contain "--jobs"
     end
   end
 end

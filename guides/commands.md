@@ -51,6 +51,8 @@ packager run vendor --input tag=v1.2.0
 packager hook install test
 packager hook install --rules
 packager hook uninstall
+packager hook install --pre-commit
+packager hook uninstall --pre-commit
 packager hook show --json
 packager timer install test --schedule daily
 packager timer list
@@ -66,6 +68,8 @@ Export the manifest schema:
 
 ```sh
 packager schema --output packager.schema.json
+packager config
+packager config --schema
 ```
 
 Print the embedded agent skill document from any working directory:
