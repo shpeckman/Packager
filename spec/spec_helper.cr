@@ -3,6 +3,10 @@ require "file_utils"
 require "random/secure"
 require "../src/packager/api"
 
+# Keeps the specs, and the programs they start, away from the user's configuration.
+ENV["XDG_CONFIG_HOME"] = File.join(Dir.tempdir, "packager-spec-config-#{Random::Secure.hex(8)}")
+Spec.after_suite { FileUtils.rm_rf(ENV["XDG_CONFIG_HOME"]) }
+
 class FakePrompter
   include Packager::Prompter
 

@@ -19,7 +19,7 @@ module Packager
 
     # Returns the path of the state file for the systemd unit *unit*.
     def self.path(unit : String) : String
-      File.join(Systemd.base_directory("XDG_STATE_HOME", ".local/state"), "packager", "runners", "#{unit}.json")
+      File.join(UserDirectory.state, "packager", "runners", "#{unit}.json")
     end
 
     # Returns the state stored at *path*, which is empty when the file is missing or damaged.

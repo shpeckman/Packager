@@ -60,13 +60,7 @@ module Packager
 
     # Returns the directory of the user's unit files.
     def self.directory : String
-      File.join(base_directory("XDG_CONFIG_HOME", ".config"), "systemd", "user")
-    end
-
-    # Returns the directory that the XDG variable *name* sets, or *fallback* in the home directory.
-    def self.base_directory(name : String, fallback : String) : String
-      # The XDG specification ignores relative paths.
-      ENV[name]?.presence.try { |path| path if path.starts_with?('/') } || Path.home.join(fallback).to_s
+      File.join(UserDirectory.config, "systemd", "user")
     end
 
     def self.path(unit : String) : String

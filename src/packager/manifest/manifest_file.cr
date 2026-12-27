@@ -34,18 +34,21 @@ module Packager
     # Raises `Error` when the file cannot be parsed or breaks a manifest rule.
     def self.load(path : String) : Manifest
       document = read(path)
-      errors = ManifestSchema.validate(document)
-      unless errors.empty?
-        details = errors.first(20).map { |error| "  - #{error}" }.join('\n')
-        remaining = errors.size - 20
-        details += "\n  - ... #{remaining} more errors" if remaining > 0
-        raise Error.new("invalid manifest #{path}:\n#{details}")
-      end
+      reject!(ManifestSchema.validate(document), "manifest", path)
       manifest = Manifest.from_json(document.to_json)
       manifest.validate!
       manifest
     rescue ex : JSON::ParseException | YAML::ParseException
       raise Error.new("invalid manifest #{path}: #{ex.message}")
+    end
+
+    # Raises `Error` listing *errors* found in the *kind* of file at *path*, if there are any.
+    def self.reject!(errors : Array(JSON::Schema::Error), kind : String, path : String) : Nil
+      return if errors.empty?
+      details = errors.first(20).map { |error| "  - #{error}" }.join('\n')
+      remaining = errors.size - 20
+      details += "\n  - ... #{remaining} more errors" if remaining > 0
+      raise Error.new("invalid #{kind} #{path}:\n#{details}")
     end
 
     # Atomically writes *manifest* in the format indicated by *path*.

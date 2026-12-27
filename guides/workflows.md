@@ -143,7 +143,7 @@ packager run vendor --input tag=v1.2.0
 
 ## Parallel jobs
 
-`packager run NAME --jobs N` runs up to `N` workflows and matrix combinations at the same time, as soon as those they need have succeeded. The default is 1, in the listed order. The output of each one is printed as a whole when it ends.
+`packager run NAME --jobs N` runs up to `N` workflows and matrix combinations at the same time, as soon as those they need have succeeded. The default is 1, in the listed order; the [user configuration](configuration.md) can change it. The output of each one is printed as a whole when it ends.
 
 Parallel jobs share the project directory, so they must not write the same paths.
 

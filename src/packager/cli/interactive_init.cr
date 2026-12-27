@@ -5,7 +5,7 @@ module Packager
     end
 
     # Returns a manifest populated through the configured prompt provider.
-    def manifest(default_name : String, default_version : String) : Manifest
+    def manifest(default_name : String, default_version : String, formats : Array(String) = Builder::FORMATS) : Manifest
       name = @prompt.ask("Package name", value: default_name)
       version = @prompt.ask("Version", value: default_version)
       manifest = Manifest.new(name, version)
@@ -15,7 +15,7 @@ module Packager
       manifest.formats = @prompt.choose(
         "Artifact formats (space to select)",
         Builder::FORMATS,
-        Builder::FORMATS
+        formats
       )
       raise Error.new("select at least one artifact format") if manifest.formats.empty?
       entrypoint = @prompt.ask("Entrypoint (optional)", placeholder: "bin/#{name}")
