@@ -80,6 +80,8 @@ Action environment:
 
 Set `"repository"` (public repository, `run` format required) to `OWNER/NAME` for GitHub, `https://gitlab.com/GROUP/NAME`, or `https://tangled.org/HANDLE/NAME` to also write `install.sh` to the output directory. Upload it to the release with the `.run` files, under the tag `vVERSION` or `VERSION`; users then run the command that the build prints, on GitHub `curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | sh`, and again to upgrade. Upload with `glab release create TAG FILES...` on GitLab and `tangled artifact upload --tag TAG FILES...` on Tangled. It installs to `~/.local`, checks the pinned SHA-256, and stops when shared libraries are missing. Builds that leave out `run` or a declared platform write no script; for platforms built on separate machines, collect the packages in one directory and run `packager merge dist/*.run`, which writes `install.sh` and `SHA256SUMS` without rebuilding. Packager 0.8.0 and older reject `repository`; 0.9.1 and older accept only `OWNER/NAME`.
 
+`package: { release: true, secrets: [SIGNING_KEY] }` names the environment variables that actions and `packager package` need, and whether `packager package` publishes by default. Missing secrets stop a build with actions before the first one; values are masked in output. Packager 0.15.1 and older reject `package`.
+
 Actions execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects. Prefer detached signatures over modifying artifacts after checksum generation.
 
 ## Named workflows
@@ -112,14 +114,16 @@ workflows:
 - `env` values must be strings (`PORT: "8080"`). Step values override workflow values. Names starting with `PACKAGER_` are reserved.
 - Steps receive `PACKAGER_PROJECT`, `PACKAGER_NAME`, `PACKAGER_VERSION`, `PACKAGER_WORKFLOW`, and `PACKAGER_ENV`.
 - A step appends `NAME=value` or `NAME<<END` … `END` lines to the file `$PACKAGER_ENV` to set variables for the later steps of the same workflow.
-- `secrets` lists names of environment variables that must be set. Their values are masked in output. Never write a secret value into the manifest.
+- `secrets` lists names of environment variables that must be set or stored. Their values are masked in output. Never write a secret value into the manifest.
+- `packager secret set NAME [PROJECT]` stores a value for one project, for local runs, push hooks, timers and runners; the environment wins over it. It reads the value from a prompt or standard input. Never ask the user for a value or pass one on: tell them to run the command in their own terminal. `packager secret list [PROJECT] [--json]` shows names only, `packager secret unset NAME [PROJECT]` removes one. The file `~/.config/packager/secrets.json` is not encrypted; do not read it.
 - `--status` sets the commit status `packager/WORKFLOW` through `gh` on GitHub or `glab` on gitlab.com; Tangled is not supported. It needs `--clean` or `--revision` and a commit that is already on the server. Statuses are visible to others, so use it only when the user asks.
 - `packager hook install NAME` writes a `pre-push` hook that tests the newest commit of each pushed branch or tag in a clean checkout and stops the push on failure. With `--status` it reports passed commits after the push. It changes the user's repository, so install it only when the user asks. `packager hook uninstall` removes it, `packager hook show` tells what is installed. A hook that was changed after its installation is neither replaced nor removed.
 - `pushes: [{ refs: [refs/tags/v*], workflows: [publish], phase: after }]` at the manifest root maps pushed refs to workflows for `packager hook install --rules`. `phase` is `before` (default, failure stops the push) or `after` (in the background once the push has arrived, log in `packager-push.log` in the Git directory). `*` does not match a slash, `**` does. Steps read the ref from `PACKAGER_REF`. A pushed commit without the manifest runs nothing. Installing it changes the repository, so do it only when the user asks.
-- `~/.config/packager/config.yml` holds the user's defaults: `run` (`jobs`, `container`, `status`), `runner.interval`, `init.formats`, and `pre_commit`, a list of argument arrays. Options win over it; `--no-container`, `--no-status`, and `--no-user-config` turn it off. `packager config` shows the values in effect (`--json` for scripts), `packager config --schema` the format. Change it only when the user asks.
+- `~/.config/packager/config.yml` holds the user's defaults: `run` (`jobs`, `container`, `status`), `runner.interval`, `init.formats`, `package.command`, and `pre_commit`, a list of argument arrays. Options win over it; `--no-container`, `--no-status`, and `--no-user-config` turn it off. `packager config` shows the values in effect (`--json` for scripts), `packager config --schema` the format. Change it only when the user asks.
 - `packager hook install --pre-commit` runs the `pre_commit` commands before each commit; install it only when the user asks. If another program owns the hook, add `packager hook pre-commit || exit $?` near the top of that hook, before any `exec` or `exit`.
 - `packager timer install NAME --schedule WHEN` runs the workflow on a systemd calendar schedule (`daily`, `'Mon..Fri 09:00'`) with a user timer. It accepts `--config`, `--clean`, `--revision`, `--jobs`, `--container`, and `--status`. `packager timer list` shows all timers with their next and last run, `packager timer uninstall NAME [PROJECT]` removes one. Steps get the `PATH` from the installation but no other shell variables.
 - `packager runner install NAME --branch BRANCH` installs a systemd user service that tests every new commit on that branch of the remote, wherever it was pushed from. It changes the user's machine and runs code from the remote with their permissions unless `--container` isolates it, so install it only when they ask. `packager runner list` shows the last results.
+- `packager package [--level LEVEL] [--release | --no-release] [--local]` starts the user's `package.command`, which may tag, push and publish. Run it only when the user asks for a release; `--dry-run` shows the command and missing secrets. Workflows cannot start it; use `packager ci` there.
 - `build` and `ci` never start workflows. Packager 0.5.0 and older reject manifests with `workflows`, 0.12.0 and older those with `pushes` or `inputs`; later versions reject workflow fields they do not know.
 
 Workflow steps have the same trust boundary as actions.
@@ -146,6 +150,8 @@ packager merge dist/*.run
 packager hook uninstall
 packager hook install --pre-commit
 packager config
+packager secret list
+packager package --dry-run
 packager hook show --json
 packager hook show --pre-commit --json
 packager timer install test --schedule daily

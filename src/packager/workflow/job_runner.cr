@@ -24,6 +24,7 @@ module Packager
       environment : Hash(String, String?),
       cancellation : Cancellation,
       masker : Masker = Masker.new([] of String),
+      secrets : Hash(String, String) = {} of String => String,
       cache : CacheStore? = nil,
       container : Container::Session? = nil
 
@@ -204,6 +205,8 @@ module Packager
 
     private def environment(step : Workflow::Step, exports : ExportFile) : Hash(String, String?)
       environment = @context.environment.dup
+      # Only the declared ones: other workflows of the run may need more.
+      @job.workflow.secrets.each { |name| environment[name] = @context.secrets[name] }
       environment.merge!(@job.workflow.env)
       environment.merge!(exports.variables)
       environment.merge!(step.env)

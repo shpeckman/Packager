@@ -138,7 +138,11 @@ function engine(
     ran.push([...args]);
     const isFailed = args[0] === "check" && checkError !== "";
     const command = args[0] ?? "";
-    const stdout = JSON.stringify(command in answers ? answers[command] : []);
+    // The only shell script prints which of the names after it are unset: here, all.
+    const stdout =
+      e.argv[0] === "sh"
+        ? args.slice(3).join("\n")
+        : JSON.stringify(command in answers ? answers[command] : []);
     return {
       value: {
         exitCode: isFailed ? 1 : 0,
@@ -724,6 +728,39 @@ test("the pre-commit hook is installed only after it was confirmed", async ($, o
   await ui.press({ key: "confirm:run" });
   expect(installs()).toHaveLength(1);
   await ui.unmount();
+});
+
+test("a release starts only after it was confirmed, and not without its secrets", async ($, on) => {
+  const { answers, opened, tools } = engine(on);
+  answers["check"] = {
+    ...MANIFEST,
+    package: { release: true, secrets: ["DEMO_UNSET_KEY"] },
+  };
+  answers["config"] = { ...CONFIG, package: { command: ["release-it"] } };
+  answers["secret"] = { project: "/w", names: [] };
+  await $.command.run(typed("panel"));
+  const ui = await $.ui.mount(PANE);
+  await ui.press({ key: "release" });
+  expect((await ui.find({ key: "release:start" }))?.text).toMatch(
+    /DEMO_UNSET_KEY/,
+  );
+  await ui.unmount();
+
+  answers["secret"] = { project: "/w", names: ["DEMO_UNSET_KEY"] };
+  await $.command.run(typed("panel"));
+  await $.command.run(typed("panel"));
+  const again = await $.ui.mount(PANE);
+  if ((await again.find({ key: "release:start" })) === undefined)
+    await again.press({ key: "release" });
+  await again.press({ key: "release:start" });
+  expect((await again.find({ key: "confirm:command" }))?.text).toMatch(
+    /packager package \/w --release/,
+  );
+  expect(opened).toEqual([]);
+  await again.press({ key: "confirm:run" });
+  expect(opened).toEqual([["packager", "package", "/w", "--release"]]);
+  expect(tools.some((tool) => /package|release/.test(tool))).toBe(false);
+  await again.unmount();
 });
 
 test("a failed timer run is reported once and its log goes to the agent", async ($, on) => {

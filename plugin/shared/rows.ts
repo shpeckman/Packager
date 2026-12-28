@@ -1,6 +1,11 @@
 // The building blocks of the panel: rows of toned text, and what a row can do.
 
-import type { Run, RunStatus, Suggestion } from "../claude/types";
+import type {
+  ReleaseLevel,
+  Run,
+  RunStatus,
+  Suggestion,
+} from "../claude/types";
 import type { Failure } from "./failures";
 import { duration } from "./run";
 
@@ -38,6 +43,7 @@ export type Action =
   | { kind: "open-build" }
   | { kind: "toggle"; choice: Choice }
   | { kind: "build" }
+  | { kind: "open-release" }
   | { kind: "open-artifacts" }
   | { kind: "inspect" }
   | { kind: "verify" }
@@ -51,10 +57,12 @@ export type Action =
   | { kind: "show-run"; id: number }
   | { kind: "again"; args: string[]; cwd: string };
 
-/** One checkbox of the build page or the artifacts page. */
+/** One checkbox of the build page, the release page or the artifacts page. */
 export type Choice =
   | { kind: "format" | "platform" | "artifact"; name: string }
-  | { kind: "check"; name: "verify" | "reproducible" };
+  | { kind: "check"; name: "verify" | "reproducible" }
+  | { kind: "level"; name: ReleaseLevel }
+  | { kind: "release"; name: "publish" | "local" };
 
 /** *key* is unique in the panel and stays the same while the panel changes. A row has an action, a field or neither. */
 export type Row = {

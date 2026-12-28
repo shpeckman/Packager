@@ -47,7 +47,7 @@ Pass the tag only in jobs triggered by a tag. On branch pushes `GITHUB_REF_NAME`
 - run: packager run test
 ```
 
-On GitHub Actions, GitHub provides triggers, runners, and the values of secrets. Pass those that a workflow declares in the step's `env`. To run a workflow without GitHub Actions, use the [push hook](automation.md#push-hook), a [timer](automation.md#timers) or a [runner](automation.md#runner).
+On GitHub Actions, GitHub provides triggers, runners, and the values of secrets. Pass those that a workflow or `package` declares in the step's `env`. To run a workflow without GitHub Actions, use the [push hook](automation.md#push-hook), a [timer](automation.md#timers) or a [runner](automation.md#runner).
 
 ### Install Packager in a job
 

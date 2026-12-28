@@ -32,6 +32,8 @@ module Packager
     property dependencies : Dependencies = Dependencies.new
     property installer : Installer = Installer.new
     property actions : Actions = Actions.new
+    @[JSON::Field(ignore_serialize: package.default?, description: "What packager package and the packaging actions need")]
+    property package : Package = Package.new
     @[JSON::Field(ignore_serialize: workflows.empty?, description: "Named command sequences started with packager run")]
     property workflows : Hash(String, Workflow) = {} of String => Workflow
 
@@ -99,6 +101,7 @@ module Packager
           validate_executable!(command, "action")
         end
       end
+      @package.validate!
       @workflows.each { |name, workflow| workflow.validate!(name) }
       @workflows.each_key { |name| Workflow.order(@workflows, name) }
       @pushes.each_with_index(1) { |rule, number| rule.validate!("push rule #{number}", @workflows.keys) }
@@ -152,6 +155,31 @@ module Packager
       property post_packaging : Array(Array(String)) = [] of Array(String)
 
       def initialize
+      end
+    end
+
+    # Describes the release of a package and the secrets for it.
+    class Package
+      include JSON::Serializable
+      include JSON::Serializable::Strict
+
+      @[JSON::Field(description: "Whether packager package also publishes a release")]
+      property release : Bool = false
+      @[JSON::Field(description: "Environment variables that the packaging actions and packager package need; never put values here")]
+      property secrets : Array(String) = [] of String
+
+      def initialize
+      end
+
+      # Returns whether nothing is set.
+      def default? : Bool
+        !@release && @secrets.empty?
+      end
+
+      # Raises `Error` for a name that cannot be a secret.
+      def validate! : Nil
+        @secrets.each { |name| Workflow.validate_variable!(name, "", "package secrets") }
+        raise Error.new("package secrets must be unique") unless @secrets.uniq.size == @secrets.size
       end
     end
 

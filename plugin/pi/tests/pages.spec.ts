@@ -10,8 +10,10 @@ import {
   type PanelEvent,
   pageOf,
   reduce,
+  releaseRows,
   workflowRows,
 } from "../../shared/pages";
+import type { Choice } from "../../shared/rows";
 
 type Ready = Extract<Project, { state: "ready" }>;
 
@@ -160,7 +162,7 @@ test("the page shows secrets, matrix and the needed workflows", () => {
       .map((row) => row.spans.map((each) => each.text).join(""))
       .join("\n");
   expect(text(false)).toContain("also runs publish");
-  expect(text(false)).toContain("TOKEN  not set in this session");
+  expect(text(false)).toContain("TOKEN  not set  store with: packager secret set TOKEN");
   expect(text(false)).toContain("arch  x64, arm64");
   expect(
     workflowRows(PROJECT, draft, false, true).find(
@@ -452,5 +454,74 @@ describe("automation", () => {
     expect(
       packaged([{ kind: "back" }, printed], confirmed.view).effect,
     ).toEqual({ kind: "refresh" });
+  });
+});
+
+describe("the release page", () => {
+  const project = (more: object = {}, unset: string[] = []) =>
+    ({
+      ...PROJECT,
+      manifest: {
+        ...PROJECT.manifest,
+        name: "app",
+        package: { release: true, secrets: ["SIGN_KEY"] },
+      },
+      config: { package: { command: ["release-it"] } },
+      unset,
+      ...more,
+    }) as unknown as Ready;
+  const OPEN_RELEASE: PanelEvent = { kind: "open-release" };
+  const start = (events: PanelEvent[], of = project()) => {
+    const { view } = play([OPEN_RELEASE, ...events], HOME, of);
+    if (view.page.kind !== "release") throw new Error(view.page.kind);
+    return releaseRows(of, view.page.draft, false).find(
+      ({ key }) => key === "release:start",
+    )!;
+  };
+  const argsAfter = (events: PanelEvent[]) => {
+    const { action } = start(events);
+    return action?.kind === "ask" ? action.args : undefined;
+  };
+  const toggle = (choice: Choice): PanelEvent => ({ kind: "toggle", choice });
+
+  test("takes the default of the manifest and the chosen options", () => {
+    expect(argsAfter([])).toEqual(["package", "/work/app", "--release"]);
+    expect(
+      argsAfter([
+        toggle({ kind: "level", name: "minor" }),
+        toggle({ kind: "release", name: "publish" }),
+      ]),
+    ).toEqual(["package", "/work/app", "--level", "minor", "--no-release"]);
+    expect(
+      argsAfter([
+        toggle({ kind: "level", name: "minor" }),
+        toggle({ kind: "release", name: "local" }),
+      ]),
+    ).toEqual(["package", "/work/app", "--local"]);
+  });
+
+  test("starts nothing while a secret is missing", () => {
+    const row = start([], project({}, ["SIGN_KEY"]));
+    expect(row.action).toBeUndefined();
+    expect(row.spans.map(({ text }) => text).join("")).toContain("SIGN_KEY");
+  });
+
+  test("is gone without a release command", () => {
+    const { view } = play([OPEN_RELEASE], HOME, project());
+    expect(pageOf(view.page, project({ config: "unknown" })).kind).toBe("home");
+  });
+
+  test("runs only after a confirmation, also when it is run again", () => {
+    const args = ["package", "/work/app", "--release"];
+    for (const event of [
+      { kind: "ask", title: "release app", args },
+      { kind: "again", args, cwd: "/work/app" },
+    ] as PanelEvent[]) {
+      const asked = play([event], HOME, project());
+      expect(asked.effect).toBeUndefined();
+      expect(asked.view.page.kind).toBe("confirm");
+      const confirmed = play([{ kind: "confirm" }], asked.view, project());
+      expect(confirmed.effect).toMatchObject({ kind: "run", args });
+    }
   });
 });

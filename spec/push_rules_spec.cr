@@ -210,6 +210,24 @@ describe "push rules hook" do
     end
   end
 
+  it "gives after-workflows the stored secrets of the project" do
+    with_project do |root|
+      project, remote, _ = rules_project(root)
+      manifest = File.join(project, "packager.yml")
+      File.write(manifest, File.read(manifest).sub("publish:\n", "publish:\n    secrets: [DEMO_TOKEN]\n"))
+      commit = commit_all(project)
+      git(project, "push", "--quiet", "origin", "HEAD:refs/tags/v1")
+      values = environment(root).merge({"XDG_CONFIG_HOME" => File.join(root, "config")})
+      arguments = ["hook", "after-push", "--", project, remote, "refs/tags/v1", commit, commit]
+      run_cli(arguments, values)[2].should contain("secrets not set: DEMO_TOKEN")
+
+      with_environment(values) { Packager::SecretStore.new(project).set("DEMO_TOKEN", "fake-value") }
+      status, stdout, stderr = run_cli(arguments, values)
+      status.should eq(0), stdout + stderr
+      recorded(root).should eq("publish refs/tags/v1\n")
+    end
+  end
+
   it "gives up when the ref never reaches the remote" do
     with_project do |root|
       project, remote, commit = rules_project(root)

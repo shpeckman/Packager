@@ -8,6 +8,8 @@ import type {
   PanelPage,
   PanelView,
   Project,
+  ReleaseDraft,
+  ReleaseLevel,
   Run,
   RunDraft,
   Workflow,
@@ -16,9 +18,12 @@ import { artifactNote } from "./artifacts";
 import { installArgs, isAutomation, type Installation } from "./automation";
 import {
   folderOf,
+  packageSecrets,
   planOf,
+  releaseCommand,
   requiredInputs,
   secretsOf,
+  storeHint,
   type Ready,
 } from "./packager";
 import { endedRows, runSpans, section, span } from "./rows";
@@ -85,6 +90,10 @@ function missingInputs(project: Ready, draft: RunDraft): string[] {
 export function pageOf(page: PanelPage, project: Project): PanelPage {
   if (page.kind === "build" || page.kind === "artifacts")
     return project.state === "ready" ? page : HOME;
+  if (page.kind === "release")
+    return project.state === "ready" && releaseCommand(project.config) !== null
+      ? page
+      : HOME;
   if (page.kind !== "workflow") return page;
   const isKnown =
     project.state === "ready" &&
@@ -140,6 +149,27 @@ function inputRows(workflow: Workflow, project: Ready, draft: RunDraft): Row[] {
     }
     return rows;
   });
+}
+
+/** Which of the secrets *names* have a value. The values themselves are never read. */
+function secretRows(
+  page: string,
+  names: readonly string[],
+  project: Ready,
+): Row[] {
+  return section(
+    "Secrets",
+    names.map((name) => ({
+      key: `${page}:secret:${name}`,
+      spans: project.unset.includes(name)
+        ? [
+            span(name),
+            span("  not set", "warning"),
+            span(`  ${storeHint([name])}`, "dim"),
+          ]
+        : [span(name), span("  set", "success")],
+    })),
+  );
 }
 
 function matrixRows(plan: readonly Workflow[]): Row[] {
@@ -240,18 +270,7 @@ export function workflowRows(
       action: { kind: "dry-run" },
     },
     ...section("Inputs", inputRows(workflow, project, draft)),
-    ...section(
-      "Secrets",
-      secrets.map((name) => ({
-        key: `form:secret:${name}`,
-        spans: [
-          span(name),
-          unset.includes(name)
-            ? span("  not set in this session", "warning")
-            : span("  set", "success"),
-        ],
-      })),
-    ),
+    ...secretRows("form", secrets, project),
     ...section("Matrix", matrixRows(plan)),
     ...section("Options", [
       draft.revision === ""
@@ -308,10 +327,26 @@ function toggled(names: readonly string[], name: string): string[] {
     : [...names, name];
 }
 
+/** A local build takes neither a level nor a published release. */
+function toggledRelease(draft: ReleaseDraft, choice: Choice): ReleaseDraft {
+  if (choice.kind === "level")
+    return {
+      ...draft,
+      level: draft.level === choice.name ? "" : choice.name,
+      local: false,
+    };
+  if (choice.kind !== "release") return draft;
+  return choice.name === "local"
+    ? { level: "", publish: false, local: !draft.local }
+    : { ...draft, publish: !draft.publish, local: false };
+}
+
 /** The page after a checkbox was pressed; a checkbox of another page changes nothing. */
 function toggle(page: PanelPage, choice: Choice): PanelPage {
   if (page.kind === "artifacts" && choice.kind === "artifact")
     return { ...page, chosen: toggled(page.chosen, choice.name) };
+  if (page.kind === "release")
+    return { ...page, draft: toggledRelease(page.draft, choice) };
   if (page.kind !== "build") return page;
   const { draft } = page;
   switch (choice.kind) {
@@ -336,6 +371,32 @@ function toggle(page: PanelPage, choice: Choice): PanelPage {
 }
 
 type Made = ReturnType<typeof argsFor>;
+
+const LEVELS: readonly ReleaseLevel[] = ["patch", "minor", "major"];
+
+/** Whether a command line releases the project, which others can see and which cannot be taken back. */
+export const isRelease = (args: readonly string[]): boolean =>
+  args[0] === "package" && !args.includes("--local");
+
+function releaseArgs(project: Ready, draft: ReleaseDraft): Made {
+  const missing = packageSecrets(project.manifest).filter((name) =>
+    project.unset.includes(name),
+  );
+  if (missing.length > 0) return { problem: `not set: ${missing.join(", ")}` };
+  const root = folderOf(project.manifest.path);
+  if (draft.local) return { args: ["package", root, "--local"] };
+  return {
+    args: [
+      "package",
+      root,
+      ...(draft.level === "" ? [] : ["--level", draft.level]),
+      draft.publish ? "--release" : "--no-release",
+    ],
+  };
+}
+
+const releaseTitle = (name: string, args: readonly string[]): string =>
+  isRelease(args) ? `release ${name}` : `build ${name} without a release`;
 
 /** The command of a build. A list with everything checked is left to the manifest. */
 function buildArgs({ manifest }: Ready, draft: BuildDraft, cwd: string): Made {
@@ -494,6 +555,70 @@ export function buildRows(
   ];
 }
 
+/** The page that starts the user's release command. */
+export function releaseRows(
+  project: Ready,
+  draft: ReleaseDraft,
+  isBusy: boolean,
+): Row[] {
+  const { manifest } = project;
+  const made = releaseArgs(project, draft);
+  const args = "problem" in made ? [] : made.args;
+  const label = draft.local ? "build only" : "release";
+  return [
+    startRow(
+      "release:start",
+      label,
+      { kind: "ask", title: releaseTitle(manifest.name, args), args },
+      made,
+      isBusy,
+    ),
+    {
+      key: "release:command",
+      spans: [
+        span(
+          `starts ${(releaseCommand(project.config) ?? []).join(" ")}`,
+          "dim",
+        ),
+      ],
+    },
+    ...section(
+      "Level",
+      LEVELS.map((name) =>
+        checkbox(
+          `release:level:${name}`,
+          draft.level === name,
+          { kind: "level", name },
+          draft.level === "" && name === "patch"
+            ? "none chosen: the release command decides"
+            : "",
+        ),
+      ),
+    ),
+    ...section("Options", [
+      checkbox(
+        "release:publish",
+        draft.publish,
+        { kind: "release", name: "publish" },
+        "also publish a release with the packages",
+      ),
+      checkbox(
+        "release:local",
+        draft.local,
+        { kind: "release", name: "local" },
+        "only build the packages, release nothing",
+      ),
+    ]),
+    ...secretRows("release", packageSecrets(manifest), project),
+    { key: "release:gap", spans: [span("")] },
+    {
+      key: "release:back",
+      spans: [span("back", "accent")],
+      action: { kind: "back" },
+    },
+  ];
+}
+
 /** The page with the built packages and what can be done with them. */
 export function artifactRows(
   project: Ready,
@@ -542,7 +667,7 @@ export function artifactRows(
   ];
 }
 
-/** The page that shows a command which changes the machine, before it runs. Cancel comes first, so it has the focus. */
+/** The page that shows a command with lasting effects, before it runs. Cancel comes first, so it has the focus. */
 export function confirmRows({
   title,
   args,
@@ -553,7 +678,17 @@ export function confirmRows({
     {
       key: "confirm:note",
       spans: [
-        span("This changes what is installed on this machine.", "warning"),
+        isRelease(args)
+          ? span(
+              "This commits, tags and pushes. Others can see it, and it cannot be taken back.",
+              "warning",
+            )
+          : args[0] === "package"
+            ? span("This only builds packages.", "dim")
+            : span(
+                "This changes what is installed on this machine.",
+                "warning",
+              ),
       ],
     },
     { key: "confirm:gap", spans: [span("")] },
@@ -701,6 +836,9 @@ export function reduce(
     case "confirm": {
       if (page.kind !== "confirm") return { view };
       const { title, args, back } = page;
+      // It takes long, so its output belongs to the run that can be stopped.
+      if (args[0] === "package")
+        return { view: show(HOME), effect: { kind: "run", args } };
       return {
         view: show({
           kind: "output",
@@ -790,6 +928,19 @@ export function reduce(
       return project.state === "ready"
         ? { view: show({ kind: "build", draft: newBuild(project) }) }
         : { view };
+    case "open-release":
+      return project.state === "ready"
+        ? {
+            view: show({
+              kind: "release",
+              draft: {
+                level: "",
+                publish: project.manifest.package?.release ?? false,
+                local: false,
+              },
+            }),
+          }
+        : { view };
     case "open-artifacts":
       if (project.state !== "ready") return { view };
       return {
@@ -847,6 +998,15 @@ export function reduce(
     case "show-run":
       return { view: show({ kind: "run", id: event.id }) };
     case "again":
+      if (isRelease(event.args))
+        return {
+          view: show({
+            kind: "confirm",
+            title: `release again in ${event.cwd}`,
+            args: event.args,
+            back: page,
+          }),
+        };
       return {
         view: show(HOME),
         effect: { kind: "run", args: event.args, cwd: event.cwd },

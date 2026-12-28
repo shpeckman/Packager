@@ -67,6 +67,7 @@ type Setup = {
   preCommit?: PreCommitHook | null;
   config?: UserConfig;
   failure?: string;
+  stored?: string[];
 };
 
 function host(setup: Setup = {}): Host {
@@ -82,6 +83,7 @@ function host(setup: Setup = {}): Host {
     run: workflows,
     hook,
     config,
+    secret: { project: "/w", names: setup.stored ?? [] },
   };
   const refuse = (stderr: string) => ({ exitCode: 1, stdout: "", stderr });
   return {
@@ -134,6 +136,12 @@ describe("reading a project", () => {
       unset: ["KEY"],
     });
     expect(asked).toEqual([["TOKEN", "KEY"]]);
+  });
+
+  test("a stored secret counts as set", async () => {
+    expect(await readProject(host({ stored: ["KEY"] }), "/w")).toMatchObject({
+      unset: ["TOKEN"],
+    });
   });
 
   test("does not ask without secrets, and survives a failed check", async () => {
@@ -244,7 +252,7 @@ describe("the project description", () => {
     expect(await text(null)).not.toContain("push hook");
     expect(await text("fails")).not.toContain("push hook");
     expect(await text(null)).toContain(
-      "secrets not set in this session: TOKEN, KEY",
+      "secrets not set: TOKEN, KEY",
     );
   });
 });

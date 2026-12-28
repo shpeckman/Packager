@@ -65,6 +65,19 @@ packager runner uninstall test
 
 Add `--json` to `packager run --list`, `packager timer list`, or `packager runner list` for a machine-readable array.
 
+Store the secrets of a project, and release it with your own command:
+
+```sh
+packager secret set REGISTRY_TOKEN
+packager secret list --json
+packager secret unset REGISTRY_TOKEN
+packager package --dry-run
+packager package --level minor --release
+packager package --local
+```
+
+See [Secrets](configuration.md#secrets) and [Release command](configuration.md#release-command).
+
 Export the manifest schema:
 
 ```sh

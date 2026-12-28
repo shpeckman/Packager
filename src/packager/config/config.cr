@@ -48,12 +48,23 @@ module Packager
       end
     end
 
+    # Holds the settings of `packager package`.
+    struct Package
+      include JSON::Serializable
+
+      getter command : Array(String)?
+
+      def initialize(@command = nil)
+      end
+    end
+
     @run : Run?
     @runner : Runner?
     @init : Init?
+    @package : Package?
     @pre_commit : Array(Array(String))?
 
-    def initialize(@run = nil, @runner = nil, @init = nil, @pre_commit = nil)
+    def initialize(@run = nil, @runner = nil, @init = nil, @package = nil, @pre_commit = nil)
     end
 
     def run : Run
@@ -66,6 +77,10 @@ module Packager
 
     def init : Init
       @init || Init.new
+    end
+
+    def package : Package
+      @package || Package.new
     end
 
     # Returns the commands of the pre-commit hook in the order they run.
@@ -93,6 +108,9 @@ module Packager
       end
       if config.pre_commit.any?(&.first.blank?)
         raise Error.new("invalid configuration #{path}: pre_commit has a command without a program")
+      end
+      if config.package.command.try(&.first.blank?)
+        raise Error.new("invalid configuration #{path}: package.command has no program")
       end
       config
     rescue ex : JSON::ParseException | YAML::ParseException

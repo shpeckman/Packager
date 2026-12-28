@@ -23,7 +23,7 @@ const NO_VIEW: PanelView = { cwd: "", clean: false, page: { kind: "home" } };
 const PROJECT = atom(
   { plugin: "packager", key: "project" } as const,
   NO_PROJECT,
-  { shape: "project-4" },
+  { shape: "project-5" },
 );
 const RUN = atom(
   { plugin: "packager", key: "run" } as const,
@@ -36,7 +36,7 @@ const HISTORY = atom(
   { shape: "history-1" },
 );
 const VIEW = atom({ plugin: "packager", key: "view" } as const, NO_VIEW, {
-  shape: "view-5",
+  shape: "view-6",
 });
 
 export async function shownProject($: EngineInterface): Promise<Project> {

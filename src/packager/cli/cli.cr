@@ -24,6 +24,10 @@ module Packager
       packager runner install NAME [PROJECT] [--input NAME=VALUE]... [--branch BRANCH]... [--remote REMOTE] [--interval SECONDS] [--config PATH] [--jobs N] [--container IMAGE | --no-container] [--[no-]status]
       packager runner uninstall NAME [PROJECT]
       packager runner list [--json]
+      packager package [PROJECT] [--level LEVEL] [--[no-]release] [--local] [--config PATH] [--dry-run]
+      packager secret set NAME [PROJECT]
+      packager secret unset NAME [PROJECT]
+      packager secret list [PROJECT] [--json]
       packager schema [--output PATH]
       packager config [--json | --schema]
       packager skill
@@ -83,6 +87,7 @@ module Packager
     # Without a checkout *commit*, *cache* and *container* are `nil`.
     private record Workspace,
       builder : Builder,
+      secrets : SecretStore,
       environment : Hash(String, String?) = {} of String => String?,
       commit : String? = nil,
       cache : CacheStore? = nil,
@@ -91,7 +96,7 @@ module Packager
       def runner(stdout : IO, stderr : IO, reporter : Reporter?, packager : String, cancellation : Cancellation, parallel : Int32, inputs : Hash(String, String)) : WorkflowRunner
         WorkflowRunner.new(
           builder.root, builder.manifest, stdout, stderr, reporter, packager,
-          environment: environment, cancellation: cancellation, parallel: parallel, cache: cache, container: container, inputs: inputs
+          environment: environment, cancellation: cancellation, parallel: parallel, cache: cache, container: container, inputs: inputs, secrets: secrets
         )
       end
     end
@@ -252,6 +257,8 @@ module Packager
 
       # Yields the project, or a checkout of the revision when there is one.
       def open(project : String, stdout : IO, stderr : IO, & : Workspace ->) : Nil
+        # The path of a checkout has no secrets of its own.
+        secrets = SecretStore.new(project)
         if revision = @revision
           config = committed_config(project)
           CleanCheckout.open(project, revision) do |checkout|
@@ -261,10 +268,10 @@ module Packager
             container = @image.try { |image| Container.new(image, checkout.tree) }
             environment = Git.environment
             @ref.try { |ref| environment["PACKAGER_REF"] = ref }
-            yield Workspace.new(builder, environment, checkout.commit, cache, container)
+            yield Workspace.new(builder, secrets, environment, checkout.commit, cache, container)
           end
         else
-          yield Workspace.new(Builder.new(project, @config, stdout: stdout, stderr: stderr))
+          yield Workspace.new(Builder.new(project, @config, stdout: stdout, stderr: stderr), secrets)
         end
       end
     end
@@ -381,6 +388,10 @@ module Packager
         timer(args)
       when "runner"
         runner(args)
+      when "package"
+        package(args)
+      when "secret"
+        secret(args)
       when "schema"
         schema(args)
       when "config"
@@ -614,6 +625,7 @@ module Packager
         "formats"     => builder.formats,
         "platforms"   => builder.platforms,
         "repository"  => manifest.repository,
+        "package"     => {"release" => manifest.package.release, "secrets" => manifest.package.secrets},
       }.to_pretty_json
     end
 
@@ -1243,6 +1255,7 @@ module Packager
         "run.container"   => config.run.container || "none",
         "run.status"      => (config.run.status || false).to_s,
         "runner.interval" => "#{(config.runner.interval || Runner::DEFAULT_INTERVAL).total_seconds.to_i}s",
+        "package.command" => config.package.command.try { |command| Process.quote(command) } || "none",
         "init.formats"    => (config.init.formats || Builder::FORMATS).join(", "),
         "pre_commit"      => commands.empty? ? "none" : commands.join("\n" + " " * 19),
       }.each { |field, value| @stdout.puts("  #{field.ljust(15)}  #{value}") }
@@ -1259,8 +1272,140 @@ module Packager
         },
         runner:     {interval: (config.runner.interval || Runner::DEFAULT_INTERVAL).total_seconds.to_i},
         init:       {formats: config.init.formats || Builder::FORMATS},
+        package:    {command: config.package.command},
         pre_commit: config.pre_commit,
       }.to_pretty_json
+    end
+
+    private def package(args : Array(String)) : Nil
+      level : String? = nil
+      release : Bool? = nil
+      config : String? = nil
+      local = false
+      dry_run = false
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager package [PROJECT] [OPTIONS]\n\nReleases the project with the package.command of the user configuration."
+        options.on("--level LEVEL", "Release this level: #{ReleaseCommand::LEVELS.join(", ")} (default: the command decides)") { |value| level = value }
+        options.on("--release", "Also publish a release (default: package.release of the manifest)") { release = true }
+        options.on("--no-release", "Publish no release, whatever the manifest says") { release = false }
+        options.on("--local", "Only build the packages; release nothing") { local = true }
+        options.on("--config PATH", "Manifest path relative to the project") { |value| config = value }
+        options.on("--dry-run", "Show the command and the secrets without running it") { dry_run = true }
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      return @stdout.puts(parser) if help
+      raise Error.new("package accepts at most one project directory") if args.size > 1
+
+      builder = Builder.new(args[0]? || ".", config, stdout: @stdout, stderr: @stderr)
+      command = Config.load.package.command
+      raise Error.new("no command to release with; set package.command in #{Config.path}") unless command
+      settings = builder.manifest.package
+      publish = release.as?(Bool)
+      publish = settings.release && !local if publish.nil?
+      release_command = ReleaseCommand.new(command, builder.root, level, publish, local)
+      secrets = SecretStore.new(builder.root)
+      if dry_run
+        @stdout.puts("#{Process.quote(release_command.arguments)} (in #{builder.root})")
+        settings.secrets.each { |name| @stdout.puts("  secret #{name}: #{secrets[name]? ? "set" : "missing"}") }
+        return
+      end
+      values = secrets.fetch(settings.secrets)
+      Cancellation.trap { |cancellation| release_command.run(values, @stdout, @stderr, cancellation) }
+    end
+
+    private def secret(args : Array(String)) : Nil
+      case action = args.shift?
+      when "set"
+        set_secret(args)
+      when "unset"
+        unset_secret(args)
+      when "list"
+        list_secrets(args)
+      when nil, "--help", "-h"
+        @stdout.puts("Usage: packager secret set NAME [PROJECT]\n       packager secret unset NAME [PROJECT]\n       packager secret list [PROJECT] [--json]")
+      else
+        raise Error.new("unknown secret command; use packager secret set, unset or list")
+      end
+    end
+
+    # The messages quote no argument, because one of them could be the value.
+    private def set_secret(args : Array(String)) : Nil
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager secret set NAME [PROJECT]\n\nReads the value from a prompt, or from standard input when that is no terminal."
+        options.on("-h", "--help", "Show this help") { help = true }
+        options.invalid_option { raise Error.new("secret set has no such option; it reads the value from a prompt or standard input") }
+      end
+      parser.parse(args)
+      return @stdout.puts(parser) if help
+      name = args.shift? || raise Error.new("secret set requires the name of an environment variable")
+      raise Error.new("secret set accepts only the name; it reads the value from a prompt or standard input") if name.includes?('=')
+      project = args.shift? || "."
+      unless args.empty? && Dir.exists?(project)
+        raise Error.new("secret set accepts a name and a project directory; it reads the value from a prompt or standard input")
+      end
+      store = SecretStore.new(project)
+      store.set(name, read_secret(name))
+      @stdout.puts("stored #{name} for #{store.project}")
+      @stdout.puts("workflows and packages that declare it in the manifest get it when they run")
+    end
+
+    private def read_secret(name : String) : String
+      input = @stdin
+      return input.gets_to_end.chomp unless input.is_a?(IO::FileDescriptor) && input.tty?
+      Cancellation.trap do |cancellation|
+        @stderr << "Value of " << name << ": "
+        @stderr.flush
+        begin
+          input.noecho do
+            line = Channel(String?).new(1)
+            spawn { line.send(input.gets(chomp: true)) }
+            select
+            when value = line.receive
+              value || ""
+            when cancellation.channel.receive?
+              raise Interrupted.new(cancellation.signal || Signal::TERM)
+            end
+          end
+        ensure
+          @stderr.puts
+        end
+      end
+    end
+
+    private def unset_secret(args : Array(String)) : Nil
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager secret unset NAME [PROJECT]"
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      return @stdout.puts(parser) if help
+      name = args.shift? || raise Error.new("secret unset requires a name; use packager secret list to see the stored ones")
+      raise Error.new("secret unset accepts at most one project directory") if args.size > 1
+      store = SecretStore.new(args[0]? || ".")
+      store.unset(name)
+      @stdout.puts("removed #{name} for #{store.project}")
+    end
+
+    private def list_secrets(args : Array(String)) : Nil
+      json = false
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager secret list [PROJECT] [--json]"
+        options.on("--json", "Write machine-readable JSON") { json = true }
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(args)
+      return @stdout.puts(parser) if help
+      raise Error.new("secret list accepts at most one project directory") if args.size > 1
+      store = SecretStore.new(args[0]? || ".")
+      return @stdout.puts({project: store.project, names: store.names}.to_pretty_json) if json
+      return @stdout.puts("no secrets are stored for #{store.project}") if store.names.empty?
+      @stdout.puts(store.project)
+      store.names.each { |name| @stdout.puts("  #{name}") }
     end
 
     private def schema(args : Array(String)) : Nil

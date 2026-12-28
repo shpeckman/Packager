@@ -91,10 +91,11 @@ module Packager
         file = File.join(@directory, "#{name}.env")
         succeeded = false
         begin
-          arguments = options(name, directory, export) + variables(file, env, secrets)
+          variables, inherited = variables(file, env, secrets)
+          arguments = options(name, directory, export) + variables
           # The step may delete its directory, and its variables must not act on podman itself.
           failure = StepProcess.run(
-            [PODMAN, "run"] + arguments + [@image] + command, "/", {} of String => String?,
+            [PODMAN, "run"] + arguments + [@image] + command, "/", inherited,
             output, limit, cancellation
           )
           succeeded = failure.nil?
@@ -148,9 +149,11 @@ module Packager
       end
 
       # Returns the options that pass the variables, most of them through *file*,
-      # because everybody on the machine can read arguments.
-      private def variables(file : String, env : Hash(String, String?), secrets : Array(String)) : Array(String)
+      # because everybody on the machine can read arguments, and the variables
+      # that podman itself needs for them.
+      private def variables(file : String, env : Hash(String, String?), secrets : Array(String)) : {Array(String), Hash(String, String?)}
         options = ["--env-file", file]
+        inherited = {} of String => String?
         values = env.dup
         secrets.each { |name| values[name] = ENV[name]? unless values.has_key?(name) }
         File.open(file, "w", 0o600) do |io|
@@ -158,15 +161,16 @@ module Packager
             next unless value
             if name.matches?(PLAIN_NAME) && !value.matches?(/[\r\n]/) && name.bytesize + value.bytesize < MAXIMUM_LINE
               io << name << '=' << value << '\n'
-            elsif secrets.includes?(name) && ENV[name]? == value
+            elsif secrets.includes?(name)
               # podman takes the value from its own environment.
               options << "--env" << name
+              inherited[name] = value
             else
               options << "--env" << "#{name}=#{value}"
             end
           end
         end
-        options
+        {options, inherited}
       end
 
       private def remove(name : String) : Nil

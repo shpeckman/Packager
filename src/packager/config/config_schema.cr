@@ -24,6 +24,9 @@ module Packager
           init: section({
             formats: {type: "array", items: {enum: Builder::FORMATS}, minItems: 1, uniqueItems: true, description: "Artifact formats of new manifests"},
           }),
+          package: section({
+            command: {type: "array", items: {type: "string"}, minItems: 1, description: "Program and arguments that packager package starts to release a project"},
+          }),
           pre_commit: {
             type:        ["array", "null"],
             description: "Commands of the pre-commit hook, each a program and its arguments",

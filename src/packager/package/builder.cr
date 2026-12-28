@@ -26,6 +26,8 @@ module Packager
     getter formats : Array(String)
     getter platforms : Array(String)
 
+    @secrets : Hash(String, String)? = nil
+
     # Selects *formats* and *platforms*, or all that the manifest declares.
     #
     # Cancelling *cancellation* stops a running build, which then raises
@@ -96,7 +98,16 @@ module Packager
     end
 
     private def runner : ActionRunner
-      ActionRunner.new(@root, @manifest, @output, @formats, @platforms, @stdout, @stderr, @cancellation)
+      ActionRunner.new(@root, @manifest, @output, @formats, @platforms, @stdout, @stderr, @cancellation, secrets)
+    end
+
+    # Looked up once, before the first action, so that a missing one stops the build early.
+    private def secrets : Hash(String, String)
+      @secrets ||= begin
+        actions = @manifest.actions
+        idle = actions.pre_packaging.empty? && actions.post_packaging.empty?
+        idle ? {} of String => String : SecretStore.new(@root).fetch(@manifest.package.secrets)
+      end
     end
 
     private def select_platforms(declared : Array(String), selected : Array(String)?) : Array(String)

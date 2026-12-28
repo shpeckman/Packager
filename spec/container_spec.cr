@@ -206,6 +206,25 @@ describe "--container" do
       end
     end
 
+    it "passes stored secrets without showing them in the arguments" do
+      with_fake_podman(%(test: {secrets: [TOKEN, KEY], steps: [{run: [make]}]})) do |project|
+        with_environment(project.environment) do
+          store = Packager::SecretStore.new(project.path)
+          store.set("TOKEN", "hunter2")
+          store.set("KEY", "first\nsecond")
+          store.set("OTHER", "undeclared")
+        end
+        status, output, errors = project.run
+        errors.should_not contain("not set")
+        status.should eq(0)
+        project.fake_file("env").should contain("TOKEN=hunter2")
+        project.fake_file("env").should_not contain("undeclared")
+        log = project.calls.join('\n')
+        log.should contain("--env KEY ")
+        (log + output + errors).should_not match(/hunter2|second|undeclared/)
+      end
+    end
+
     it "keeps a cache for each image" do
       with_fake_podman(%(test: {cache: {directories: [lib], key: [lock]}, steps: [{run: [make]}]})) do |project|
         {"one" => "nothing stored", "two" => "nothing stored"}.each do |image, message|
