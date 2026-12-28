@@ -22,7 +22,7 @@ pi install ./plugin
 | `/packager:init [PROJECT]`                            | Has the agent create a manifest that fits the project  |
 | `/packager:run [NAME] [--input NAME=VALUE] [--clean]` | Runs a workflow, or lists the workflows without a name |
 | `/packager:build`, `/packager:ci`                     | Builds all formats, with `ci` also verifying them      |
-| `/packager:package [LEVEL] [--release] [--local]`     | Releases the project with your release command         |
+| `/packager:package [--level LEVEL] [--release]`       | Releases the project with your release command         |
 | `/packager:inspect ARTIFACT`                          | Shows the contents of a built package                  |
 | `/packager:verify ARTIFACT...`                        | Checks built packages                                  |
 | `/packager:merge ARTIFACT...`                         | Combines packages of several machines into one release |

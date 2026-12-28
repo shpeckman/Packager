@@ -28,11 +28,12 @@ Options on the command line win over the file, and the file wins over the built-
 
 ```sh
 packager secret set REGISTRY_TOKEN
+packager secret set SIGNING_KEY < key.pem
 packager secret list
 packager secret unset REGISTRY_TOKEN
 ```
 
-`secret set` stores the value of an environment variable for one project, by default the one in the working directory. It asks for the value without showing it, or reads it from standard input. It never takes the value as an argument, because other programs can read those.
+`secret set` stores the value of an environment variable for one project, by default the one in the working directory. It asks for the value without showing it, or reads it from standard input. The prompt takes one line, so pass a value with several lines from a file. It never takes the value as an argument, because other programs can read those.
 
 - [Workflows](workflows.md#secrets) and [packages](manifest.md#release-and-secrets) that declare the name get the value when they run, also from push hooks, timers, and runners.
 - An environment variable that is set wins over the stored value.
