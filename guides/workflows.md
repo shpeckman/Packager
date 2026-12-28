@@ -182,6 +182,8 @@ workflows:
       - run: [sh, -c, './publish.sh --token "$REGISTRY_TOKEN"']
 ```
 
+- The value comes from the environment variable, or from the [stored secret](configuration.md#secrets) of the project if the variable is unset or empty. Push hooks, timers, and runners find stored secrets too.
+- Only workflows that declare a secret get its stored value.
 - A missing or empty secret stops the run before the first step.
 - Their values are replaced by `***` in step output, displayed commands, and errors. Longer lines of a multiline secret are masked individually too.
 - Masking prevents accidents. It does not stop a step from printing a secret in another form, such as Base64, or from writing it to a file.

@@ -101,6 +101,7 @@ function registerCommands(on: On): void {
     "run",
     "build",
     "ci",
+    "package",
     "inspect",
     "verify",
     "merge",

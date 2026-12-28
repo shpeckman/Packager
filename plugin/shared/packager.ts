@@ -75,13 +75,47 @@ async function json<T>(exec: Exec, args: readonly string[]): Promise<T> {
 
 async function unsetSecrets(
   host: Host,
+  manifest: Manifest,
   workflows: readonly Workflow[],
 ): Promise<string[]> {
-  const names = [...new Set(workflows.flatMap((workflow) => workflow.secrets))];
+  const names = [
+    ...new Set([
+      ...workflows.flatMap((workflow) => workflow.secrets),
+      ...packageSecrets(manifest),
+    ]),
+  ];
   if (names.length === 0) return [];
   // Only a warning depends on this, and packager checks again before the first step.
-  return host.unset(names).catch(() => []);
+  const unset = await host.unset(names).catch(() => []);
+  if (unset.length === 0) return [];
+  // A packager without stored secrets does not know the command.
+  const stored = await json<{ names?: string[] }>(host.exec, [
+    "secret",
+    "list",
+    folderOf(manifest.path),
+    "--json",
+  ])
+    .then(({ names: known }) => known ?? [])
+    .catch((): string[] => []);
+  return unset.filter((name) => !stored.includes(name));
 }
+
+/** The names of the secrets that the packaging actions and a release need. */
+export const packageSecrets = (manifest: Manifest): readonly string[] =>
+  manifest.package?.secrets ?? [];
+
+/** The user's command that releases a project; null when there is none. */
+export function releaseCommand(
+  config: Ready["config"],
+): readonly string[] | null {
+  return config === "unknown" || "problem" in config
+    ? null
+    : (config.package?.command ?? null);
+}
+
+/** How the user stores a secret. The value is asked for, so it is never part of a command line. */
+export const storeHint = (names: readonly string[]): string =>
+  `store with: packager secret set ${names.length === 1 ? names[0] : "NAME"}`;
 
 /** Reads the project in *folder*. Never rejects: every failure is a state of its own. */
 export async function readProject(
@@ -148,7 +182,7 @@ export async function readProject(
         config.status === "fulfilled"
           ? config.value
           : configProblem(messageOf(config.reason)),
-      unset: await unsetSecrets(host, workflows.value),
+      unset: await unsetSecrets(host, manifest, workflows.value),
       suggestions: suggest(
         workflows.value,
         await host.files(root).catch(() => []),
@@ -246,6 +280,9 @@ export function describeConfig(config: UserConfig): string[] {
           `init formats ${init.formats.join(" ")}`,
         ]
       : []),
+    ...(config.package?.command
+      ? [`release: ${config.package.command.join(" ")}`]
+      : []),
     ...commands.map((command) => `pre-commit: ${command.join(" ")}`),
   ];
 }
@@ -323,7 +360,9 @@ export function describe(project: Project): string {
           lines.push(`user configuration: ${settings.join(", ")}`);
       }
       if (unset.length > 0)
-        lines.push(`secrets not set in this session: ${unset.join(", ")}`);
+        lines.push(
+          `secrets not set: ${unset.join(", ")} (${storeHint(unset)})`,
+        );
       if (problem !== "")
         lines.push(`timers or runners could not be listed: ${problem}`);
       return lines.join("\n");

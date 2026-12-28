@@ -331,6 +331,7 @@ export default function packager(pi: ExtensionAPI): void {
       case "run":
       case "build":
       case "ci":
+      case "package":
       case "inspect":
       case "verify":
       case "merge": {

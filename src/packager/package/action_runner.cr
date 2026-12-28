@@ -5,6 +5,8 @@ require "../workflow/step_process"
 
 module Packager
   # Executes manifest action commands without shell interpretation.
+  #
+  # The actions get *secrets* in their environment, and their output is masked.
   class ActionRunner
     def initialize(
       @root : String,
@@ -15,6 +17,7 @@ module Packager
       @stdout : IO,
       @stderr : IO,
       @cancellation : Cancellation = Cancellation.new,
+      @secrets : Hash(String, String) = {} of String => String,
     )
     end
 
@@ -23,22 +26,28 @@ module Packager
     def run(phase : String, commands : Array(Array(String)), artifacts : Array(Builder::Artifact) = [] of Builder::Artifact, platform : String? = nil) : Nil
       target = platform ? " for #{platform}" : ""
       environment = action_environment(phase, artifacts, platform)
-      output = JobOutput.new(@stdout, @stderr, Masker.new([] of String))
+      masker = Masker.new(@secrets.values)
+      output = JobOutput.new(@stdout, @stderr, masker)
       commands.each_with_index do |command, index|
-        @stdout.puts("#{phase} action #{index + 1}/#{commands.size}#{target}: #{Command.display(command)}")
+        # Arguments are masked before quoting, which could change a secret.
+        shown = Command.display(command.map { |argument| masker.mask(argument) })
+        @stdout.puts("#{phase} action #{index + 1}/#{commands.size}#{target}: #{shown}")
         @stdout.flush
         if failure = StepProcess.run(command, @root, environment, output, nil, @cancellation)
-          raise Error.new("#{phase} action #{index + 1}#{target} #{failure}: #{Command.display(command)}")
+          raise Error.new("#{phase} action #{index + 1}#{target} #{failure}: #{shown}")
         end
       rescue ex : IO::Error
-        raise Error.new("could not run #{phase} action #{index + 1}#{target}: #{ex.message}")
+        # The message of the exception could quote a secret.
+        raise Error.new("could not run #{phase} action #{index + 1}#{target}: #{masker.empty? ? ex.message : ex.os_error.try(&.message) || "unknown error"}")
       end
     ensure
       output.try(&.close)
     end
 
     private def action_environment(phase : String, artifacts : Array(Builder::Artifact), platform : String?) : Hash(String, String?)
-      {
+      environment = {} of String => String?
+      environment.merge!(@secrets)
+      environment.merge!({
         "PACKAGER_PHASE"     => phase,
         "PACKAGER_PROJECT"   => @root,
         "PACKAGER_OUTPUT"    => @output,
@@ -49,7 +58,7 @@ module Packager
         # Set even without a platform, or a nested build would inherit the outer one.
         "PACKAGER_PLATFORM"  => platform || "",
         "PACKAGER_ARTIFACTS" => artifacts.map(&.path).join('\n'),
-      } of String => String?
+      })
     end
   end
 end

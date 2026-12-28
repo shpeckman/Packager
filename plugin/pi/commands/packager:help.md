@@ -21,6 +21,9 @@ RUNS (one at a time, output in the panel)
                              override the user configuration
   /packager:build            build all formats
   /packager:ci               build and verify
+  /packager:package          release the project with your release command:
+                             --level patch|minor|major, --release or --no-release
+                             to publish a release or not, --local to only build
   /packager:stop             stop the active run
 
 PACKAGES
@@ -28,7 +31,8 @@ PACKAGES
   /packager:verify FILE...   check built packages
   /packager:merge FILE...    combine packages of several machines into one release
 
-The agent has the same abilities as tools. A manifest is checked after every edit.
+The agent has the same abilities as tools, except for releases. Store a secret
+that the manifest names in your own terminal: packager secret set NAME. A manifest is checked after every edit.
 Hooks, timers and runners are installed only when you ask for them or confirm
 it in the panel.
 ```

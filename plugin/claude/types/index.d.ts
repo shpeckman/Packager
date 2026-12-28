@@ -7,6 +7,8 @@ export type Manifest = {
   formats: string[];
   platforms: string[];
   repository: string | null;
+  /** Missing before Packager 0.16.0. */
+  package?: { release: boolean; secrets: string[] };
 };
 
 export type WorkflowStep = { name: string; run: string[] };
@@ -83,6 +85,8 @@ export type UserConfig = {
   runner: { interval: number };
   init: { formats: string[] };
   pre_commit: string[][];
+  /** What `packager package` starts. Missing before Packager 0.16.0. */
+  package?: { command: string[] | null };
 };
 
 /**
@@ -91,7 +95,7 @@ export type UserConfig = {
  * could not be listed, and is empty otherwise. `hook` is null without a push hook and `unknown`
  * when it could not be read, and so is `preCommit`. `config` holds a `problem` when the user's
  * file is invalid, and is `unknown` for a packager without user configuration.
- * `unset` names the secrets that the session's environment lacks.
+ * `unset` names the secrets that neither the session's environment nor Packager's store has.
  * `suggestions` are workflows the manifest could get.
  */
 export type Project =
@@ -154,6 +158,7 @@ export type PanelPage =
   | { kind: "workflow"; draft: RunDraft }
   | { kind: "run"; id: number }
   | { kind: "build"; draft: BuildDraft }
+  | { kind: "release"; draft: ReleaseDraft }
   | {
       kind: "artifacts";
       isListed: boolean;
@@ -178,6 +183,15 @@ export type BuildDraft = {
   verify: boolean;
   reproducible: boolean;
 };
+
+/** What the release page starts. Without a *level* the release command decides; *local* only builds. */
+export type ReleaseDraft = {
+  level: "" | ReleaseLevel;
+  publish: boolean;
+  local: boolean;
+};
+
+export type ReleaseLevel = "patch" | "minor" | "major";
 
 /** What the user filled in for a run. *inputs* holds only given values: an empty text is a value, a missing name is not. */
 export type RunDraft = {

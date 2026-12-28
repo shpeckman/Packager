@@ -56,8 +56,8 @@ packager timer uninstall test path/to/project
 - Each workflow of a project has at most one timer. Installing it again replaces the schedule and the options.
 - A run that was missed while the computer was off is caught up once. A run that is due while the previous one is still going starts when that one ends.
 - Steps get the `PATH` of the shell that installed the timer, but no other variables of that shell. Install the timer again after moving `packager` or changing `PATH`.
-- The timer belongs to the path of the project. Before or after moving a project, run `packager timer uninstall` with the old path, then install the timer for the new one. The new unit has another name, so secrets have to be added again. `packager timer list` points out timers whose project is missing.
-- Pass secrets with `systemctl --user edit UNIT.service`, where `UNIT.timer` is the unit that `packager timer list` shows. Add a `[Service]` section with `EnvironmentFile=/path/to/file`, and make that file readable only by you. `timer uninstall` keeps this addition.
+- The timer belongs to the path of the project. Before or after moving a project, run `packager timer uninstall` with the old path, then install the timer for the new one. Stored secrets belong to the path too, so store them again. `packager timer list` points out timers whose project is missing.
+- Store the secrets that the workflow declares with [`packager secret set`](configuration.md#secrets). They are read at every run and never written to a unit file.
 - `journalctl --user -u UNIT.service` shows the output.
 - User timers run only while you are logged in, unless you enable lingering with `loginctl enable-linger`.
 - Unit files that were changed after their installation are neither replaced nor removed.
@@ -79,7 +79,7 @@ packager runner uninstall test
 - `--status` sets the result as a commit status on GitHub or gitlab.com. `--input`, `--jobs`, `--config`, and `--container` work as in `packager run`.
 - Steps run with your permissions, unless [`--container`](workflows.md#containers) isolates them. Watch only branches that people you trust can push to. Pull requests from forks are never tested.
 - There is at most one runner per workflow and project. Installing it again replaces it. Reinstall it after moving the project.
-- The service uses the `PATH` of the shell that installed it. Pass secrets with `systemctl --user edit UNIT.service` and an `EnvironmentFile=` line.
+- The service uses the `PATH` of the shell that installed it. Store the secrets that the workflow declares with [`packager secret set`](configuration.md#secrets). Every commit on a watched branch can use them.
 - `journalctl --user -u UNIT.service` shows the output. `packager runner list` shows the unit and the last result of each branch.
 - User services stop when you log out, unless you run `loginctl enable-linger`.
 - This is not a GitHub Actions runner: it runs the workflows of `packager.json`, not those in `.github/workflows`.

@@ -138,6 +138,19 @@ Actions inherit the current environment plus these overrides:
 | `PACKAGER_PLATFORM`  | Platform being built; empty without one and during post-packaging     |
 | `PACKAGER_ARTIFACTS` | Newline-separated absolute artifact paths; empty during pre-packaging |
 
+### Release and secrets
+
+```yaml
+package:
+  release: true
+  secrets: [SIGNING_KEY]
+```
+
+- `secrets` names environment variables that the packaging actions and the [release command](configuration.md#release-command) need. The manifest never contains their values. They come from the environment or from [stored secrets](configuration.md#secrets), and are replaced by `***` in the output.
+- A missing secret stops `packager build` and `packager ci` before the first action. A manifest without actions needs none for a build.
+- `release` makes `packager package` publish a release by default.
+- Packager 0.15.1 and older reject manifests with `package`.
+
 **Trust boundary:** actions and workflow steps execute arbitrary programs with the current user's permissions. Review manifests before building untrusted projects or running their workflows.
 
 ## Platforms

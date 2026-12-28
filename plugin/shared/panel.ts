@@ -17,6 +17,7 @@ import {
   describePreCommit,
   folderOf,
   preCommitCommands,
+  releaseCommand,
   requiredInputs,
   type Ready,
 } from "./packager";
@@ -27,6 +28,7 @@ import {
   outputRows,
   pageOf,
   pastRunRows,
+  releaseRows,
   workflowRows,
 } from "./pages";
 import { endedRows, runSpans, section, span } from "./rows";
@@ -326,6 +328,18 @@ function homeRows(
           ],
           action: { kind: "open-artifacts" },
         },
+        ...(releaseCommand(project.config) === null
+          ? []
+          : [
+              {
+                key: "release",
+                spans: [
+                  span("release"),
+                  span("    start your release command", "dim"),
+                ],
+                action: { kind: "open-release" } as const,
+              },
+            ]),
       ]),
       ...section(
         "Timers",
@@ -391,6 +405,8 @@ function pageRows(
   if (page.kind === "confirm") return confirmRows(page);
   if (page.kind === "build" && project.state === "ready")
     return buildRows(project, page.draft, view.cwd, isActive(run));
+  if (page.kind === "release" && project.state === "ready")
+    return releaseRows(project, page.draft, isActive(run));
   if (page.kind === "artifacts" && project.state === "ready")
     return artifactRows(project, page, view.cwd);
   if (page.kind === "workflow" && project.state === "ready")

@@ -326,6 +326,39 @@ describe "runners" do
       end
     end
 
+    it "gives workflows the stored secrets of the project" do
+      with_runner do |project|
+        record = File.join(project.root, "record")
+        create_workflow_project(project.path, <<-YAML)
+          test:
+            secrets: [DEMO_TOKEN]
+            steps:
+              - run: [sh, -c, 'echo "token $DEMO_TOKEN"; printf %s "$DEMO_TOKEN" > "#{record}"']
+          YAML
+        commit_all(project.path)
+        git(project.path, "push", "--quiet", project.remote, "HEAD:refs/heads/main")
+        with_environment(project.environment) do
+          Packager::SecretStore.new(project.path).set("DEMO_TOKEN", "fake-value")
+        end
+
+        output = IO::Memory.new
+        errors = IO::Memory.new
+        # The runner watches until it is told to stop.
+        spawn do
+          eventually { errors.to_s.matches?(/test (passed|failed) for/) }
+          Process.signal(Signal::TERM, Process.pid)
+        end
+        with_environment(project.environment) do
+          arguments = ["runner", "watch", "--remote", "origin", "--branch", "main", "test", project.path]
+          Packager::CLI.new(arguments, output, errors, IO::Memory.new, "/opt/packager").run
+        end
+        errors.to_s.should contain("test passed for")
+        File.read(record).should eq("fake-value")
+        output.to_s.should contain("token ***")
+        (output.to_s + errors.to_s).should_not contain("fake-value")
+      end
+    end
+
     it "passes its options on" do
       with_runner do |project|
         project.push("release", "release/1")

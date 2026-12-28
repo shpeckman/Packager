@@ -38,6 +38,10 @@ module Packager
         constrain_command(commands.as_h["items"])
       end
 
+      package = properties["package"].as_h
+      package["additionalProperties"] = JSON::Any.new(false)
+      constrain_secrets(package["properties"]["secrets"])
+
       constrain_workflows(properties["workflows"])
       constrain_pushes(properties["pushes"])
 
@@ -117,9 +121,7 @@ module Packager
       workflow["additionalProperties"] = JSON::Any.new(false)
       workflow["required"] = string_array(["steps"])
       constrain_environment(workflow["properties"]["env"])
-      secrets = workflow["properties"]["secrets"].as_h
-      secrets["uniqueItems"] = JSON::Any.new(true)
-      secrets["items"].as_h["pattern"] = JSON::Any.new(VARIABLE_NAME)
+      constrain_secrets(workflow["properties"]["secrets"])
       matrix = workflow["properties"]["matrix"].as_h
       matrix["propertyNames"] = JSON.parse({pattern: "^[A-Za-z_][A-Za-z0-9_-]*$"}.to_json)
       matrix["additionalProperties"].as_h["minItems"] = JSON::Any.new(1_i64)
@@ -137,6 +139,12 @@ module Packager
       constrain_command(step["properties"]["run"])
       constrain_environment(step["properties"]["env"])
       step["properties"]["timeout"].as_h["minimum"] = JSON::Any.new(1_i64)
+    end
+
+    private def self.constrain_secrets(schema : JSON::Any) : Nil
+      secrets = schema.as_h
+      secrets["uniqueItems"] = JSON::Any.new(true)
+      secrets["items"].as_h["pattern"] = JSON::Any.new(VARIABLE_NAME)
     end
 
     private def self.constrain_cache(schema : JSON::Any) : Nil

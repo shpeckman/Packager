@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.16.0] - 2026-12-28
+
+### Added
+
+- store secrets for local runs and start releases
+
 ## [0.15.0] - 2026-12-27
 
 ### Added

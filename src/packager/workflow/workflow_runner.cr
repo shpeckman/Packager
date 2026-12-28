@@ -18,7 +18,8 @@ module Packager
     # running steps. Up to *parallel* jobs run at once; with more than one, the
     # output of each job is written to *stdout* when the job ends. With
     # *container*, every step runs in a container. *inputs* are the values given
-    # for the declared inputs of the workflows.
+    # for the declared inputs of the workflows. Secrets that the environment lacks
+    # come from *secrets*.
     def initialize(
       @root : String,
       @manifest : Manifest,
@@ -32,7 +33,9 @@ module Packager
       cache : CacheStore? = nil,
       @container : Container? = nil,
       @inputs : Hash(String, String) = {} of String => String,
+      secrets : SecretStore? = nil,
     )
+      @secrets = secrets || SecretStore.new(@root)
       raise Error.new("the number of parallel jobs must be at least 1") if @parallel < 1
       @context = JobRunner::Context.new(@root, @manifest, packager, environment, cancellation, cache: cache)
       @outcomes = Channel(Outcome).new
@@ -47,7 +50,7 @@ module Packager
     def run(name : String) : Nil
       pending = WorkflowPlan.new(@manifest.workflows, name, @inputs).jobs
       missing = load_secrets(pending)
-      raise Error.new("secrets not set in the environment: #{missing.join(", ")}") unless missing.empty?
+      raise @secrets.missing(missing) unless missing.empty?
       # A missing command must not stop the run halfway.
       StepProcess.session_leader if pending.any?(&.steps.any?(&.timeout))
       if container = @container
@@ -139,11 +142,13 @@ module Packager
     private def load_secrets(jobs : Array(WorkflowPlan::Job)) : Array(String)
       names = jobs.flat_map(&.workflow.secrets).uniq!
       environment = @context.environment
-      values = names.to_h do |name|
-        {name, (environment.has_key?(name) ? environment[name] : ENV[name]?).presence}
+      values = {} of String => String
+      names.each do |name|
+        value = environment[name]?.presence || @secrets[name]?
+        values[name] = value if value
       end
-      @context = @context.copy_with(masker: Masker.new(values.values.compact))
-      names.reject { |name| values[name] }
+      @context = @context.copy_with(masker: Masker.new(values.values), secrets: values)
+      names.reject { |name| values.has_key?(name) }
     end
 
     private def mask(text : String) : String

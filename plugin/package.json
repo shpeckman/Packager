@@ -1,6 +1,6 @@
 {
   "name": "packager-plugin",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "description": "Packager in Claude Code and pi: a panel, commands and tools to check, build and run workflows.",
   "license": "MIT",
   "private": true,

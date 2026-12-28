@@ -1033,7 +1033,7 @@ describe "workflow engine" do
           YAML
         status, _, errors = run_cli(["run", "test", root], {"GITHUB_ACTIONS" => "false", "DEMO_TOKEN" => ""})
         status.should eq(1)
-        errors.should contain("secrets not set in the environment: DEMO_TOKEN, DEMO_ABSENT")
+        errors.should contain("secrets not set: DEMO_TOKEN, DEMO_ABSENT")
         File.exists?(File.join(root, "ran")).should be_false
         run_cli(["run", "test", root, "--dry-run"])[0].should eq(0)
       end
