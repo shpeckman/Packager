@@ -1,9 +1,7 @@
 require "../error"
 require "../git/git"
 require "../system/cancellation"
-require "../workflow/job_output"
-require "../workflow/masker"
-require "../workflow/step_process"
+require "./masked_command"
 
 module Packager
   # Starts the user's own command that releases a project.
@@ -41,19 +39,7 @@ module Packager
     #
     # Raises `Error` when it fails and `Interrupted` when cancelled.
     def run(secrets : Hash(String, String), stdout : IO, stderr : IO, cancellation : Cancellation) : Nil
-      masker = Masker.new(secrets.values)
-      shown = Command.display(arguments.map { |argument| masker.mask(argument) })
-      environment = {} of String => String?
-      environment.merge!(secrets)
-      output = JobOutput.new(stdout, stderr, masker)
-      begin
-        failure = StepProcess.run(arguments, @root, environment, output, nil, cancellation)
-      ensure
-        output.close
-      end
-      raise Error.new("the package command #{failure}: #{shown}") if failure
-    rescue ex : IO::Error
-      raise Error.new("could not run the package command: #{ex.os_error.try(&.message) || "unknown error"}")
+      MaskedCommand.run(arguments, @root, secrets, "the package command", stdout, stderr, cancellation)
     end
   end
 end

@@ -31,11 +31,13 @@ packager secret set REGISTRY_TOKEN
 packager secret set SIGNING_KEY < key.pem
 packager secret list
 packager secret unset REGISTRY_TOKEN
+packager secret exec REGISTRY_TOKEN -- ./publish.sh
 ```
 
 `secret set` stores the value of an environment variable for one project, by default the one in the working directory. It asks for the value without showing it, or reads it from standard input. The prompt takes one line, so pass a value with several lines from a file. It never takes the value as an argument, because other programs can read those.
 
 - [Workflows](workflows.md#secrets) and [packages](manifest.md#release-and-secrets) that declare the name get the value when they run, also from push hooks, timers, and runners.
+- `secret exec` runs any command with the named secrets in its environment and replaces them with `***` in its output. The command runs in the working directory, without a shell and without input. `--project PATH` uses the secrets of another project. A missing secret stops it before it starts.
 - An environment variable that is set wins over the stored value.
 - Values are in `~/.config/packager/secrets.json`, which only you can read. They are **not encrypted**: every program that you run can read them. Packager refuses the file when others have access to it.
 - The secrets belong to the path of the project. Store them again after moving it.
