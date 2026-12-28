@@ -71,6 +71,7 @@ Store the secrets of a project, and release it with your own command:
 packager secret set REGISTRY_TOKEN
 packager secret list --json
 packager secret unset REGISTRY_TOKEN
+packager secret exec REGISTRY_TOKEN -- ./publish.sh
 packager package --dry-run
 packager package --level minor --release
 packager package --local

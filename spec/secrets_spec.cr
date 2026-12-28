@@ -6,13 +6,13 @@ private KEY   = "fake-key-line-1\nfake-key-line-2"
 
 # A project with its own user configuration.
 private record SecretProject, root : String, home : String do
-  def cli(*args : String, input : String = "", environment = {} of String => String) : {Int32, String, String}
+  def cli(*args : String, rest = [] of String, input : String = "", environment = {} of String => String) : {Int32, String, String}
     output = IO::Memory.new
     errors = IO::Memory.new
     status = 0
     values = {"XDG_CONFIG_HOME" => home, "GITHUB_ACTIONS" => "false", "GITLAB_CI" => "false"}.merge(environment)
     with_environment(values) do
-      status = Packager::CLI.new(args.to_a, output, errors, IO::Memory.new(input)).run
+      status = Packager::CLI.new(args.to_a + rest, output, errors, IO::Memory.new(input)).run
     end
     {status, output.to_s, errors.to_s}
   end
@@ -169,6 +169,53 @@ describe "stored secrets" do
       status.should eq(1)
       errors.should contain("invalid secrets file")
       errors.should_not contain(TOKEN)
+    end
+  end
+end
+
+describe "packager secret exec" do
+  it "runs a command with only the named secrets and masks them" do
+    with_secret_project("") do |project|
+      project.store("DEMO_TOKEN", TOKEN)
+      project.store("DEMO_KEY", KEY)
+      script = %q(echo "token $DEMO_TOKEN"; echo "other[$DEMO_KEY]" >&2; test "$DEMO_TOKEN" = fake-token-value)
+      status, output, errors = project.cli("secret", "exec", "DEMO_TOKEN", "--project", project.root, "--", "sh", "-c", script)
+      status.should eq(0), errors
+      output.should eq("token ***\n")
+      errors.should eq("other[]\n")
+    end
+  end
+
+  it "prefers the environment and passes options of the command on" do
+    with_secret_project("") do |project|
+      project.store("DEMO_TOKEN", TOKEN)
+      status, output, _ = project.cli("secret", "exec", "--project", project.root, "DEMO_TOKEN", "--",
+        "sh", "-c", %q(test "$DEMO_TOKEN" = from-outside && echo "$@"), "sh", "--project", "--", "--help",
+        environment: {"DEMO_TOKEN" => "from-outside"})
+      status.should eq(0)
+      output.should eq("--project -- --help\n")
+    end
+  end
+
+  it "runs nothing without all secrets, a command or valid names" do
+    with_secret_project("") do |project|
+      project.store("DEMO_TOKEN", TOKEN)
+      marker = File.join(project.root, "marker")
+      {
+        ["DEMO_TOKEN", "DEMO_KEY", "--", "touch", marker]     => "secrets not set: DEMO_KEY",
+        ["--", "touch", marker]                               => "at least one secret",
+        ["DEMO_TOKEN", "touch", marker]                       => "a command after --",
+        ["DEMO_TOKEN", "--"]                                  => "a command after --",
+        ["DEMO_KEY=#{TOKEN}", "--", "touch", marker]          => "accepts only names",
+        ["DEMO_TOKEN", "--", "missing-program-of-this-spec"]  => "could not run the command",
+        ["DEMO_TOKEN", "--", "sh", "-c", "exit 3 # #{TOKEN}"] => "the command failed with status 3",
+      }.each do |arguments, message|
+        status, output, errors = project.cli(*{"secret", "exec", "--project", project.root}, rest: arguments)
+        status.should eq(1)
+        errors.should contain(message)
+        (output + errors).should_not contain(TOKEN)
+      end
+      File.exists?(marker).should be_false
     end
   end
 end

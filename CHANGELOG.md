@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.17.0] - 2026-12-28
+
+### Added
+
+- run commands with stored secrets
+
 ## [0.16.0] - 2026-12-28
 
 ### Added

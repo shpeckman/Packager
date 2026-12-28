@@ -28,6 +28,7 @@ module Packager
       packager secret set NAME [PROJECT]
       packager secret unset NAME [PROJECT]
       packager secret list [PROJECT] [--json]
+      packager secret exec NAME... [--project PATH] -- COMMAND...
       packager schema [--output PATH]
       packager config [--json | --schema]
       packager skill
@@ -1323,10 +1324,12 @@ module Packager
         unset_secret(args)
       when "list"
         list_secrets(args)
+      when "exec"
+        exec_with_secrets(args)
       when nil, "--help", "-h"
-        @stdout.puts("Usage: packager secret set NAME [PROJECT]\n       packager secret unset NAME [PROJECT]\n       packager secret list [PROJECT] [--json]")
+        @stdout.puts("Usage: packager secret set NAME [PROJECT]\n       packager secret unset NAME [PROJECT]\n       packager secret list [PROJECT] [--json]\n       packager secret exec NAME... [--project PATH] -- COMMAND...")
       else
-        raise Error.new("unknown secret command; use packager secret set, unset or list")
+        raise Error.new("unknown secret command; use packager secret set, unset, list or exec")
       end
     end
 
@@ -1406,6 +1409,32 @@ module Packager
       return @stdout.puts("no secrets are stored for #{store.project}") if store.names.empty?
       @stdout.puts(store.project)
       store.names.each { |name| @stdout.puts("  #{name}") }
+    end
+
+    private def exec_with_secrets(args : Array(String)) : Nil
+      split = args.index("--")
+      command = split ? args[split + 1..] : [] of String
+      names = split ? args[0...split] : args
+      project = "."
+      help = false
+      parser = OptionParser.new do |options|
+        options.banner = "Usage: packager secret exec NAME... [--project PATH] -- COMMAND...\n\nRuns a command with the named secrets in its environment and masks them in its output.\nThe command runs in the working directory, without a shell and without input."
+        options.on("--project PATH", "Project whose stored secrets are used (default: the working directory)") { |value| project = value }
+        options.on("-h", "--help", "Show this help") { help = true }
+      end
+      parser.parse(names)
+      return @stdout.puts(parser) if help
+      raise Error.new("secret exec requires the name of at least one secret") if names.empty?
+      raise Error.new("secret exec requires a command after --") if command.empty? || command.first.blank?
+      if names.any?(&.includes?('='))
+        raise Error.new("secret exec accepts only names; store the values with packager secret set")
+      end
+      names.each { |name| Workflow.validate_variable!(name, "", "secret") }
+      raise Error.new("there is no project directory #{project}") unless Dir.exists?(project)
+      values = SecretStore.new(project).fetch(names.uniq)
+      Cancellation.trap do |cancellation|
+        MaskedCommand.run(command, Dir.current, values, "the command", @stdout, @stderr, cancellation)
+      end
     end
 
     private def schema(args : Array(String)) : Nil
