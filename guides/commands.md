@@ -7,6 +7,15 @@ packager check
 packager check --json
 ```
 
+List the members of a [workspace](manifest.md#workspaces), or only those that a branch affects:
+
+```sh
+packager workspace
+packager workspace --since origin/main --json
+```
+
+The JSON array holds `name`, `version`, `path`, and `needs` of each member.
+
 Build all manifest formats:
 
 ```sh

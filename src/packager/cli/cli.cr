@@ -8,6 +8,7 @@ class Packager::CLI
     Usage:
       packager init [PROJECT] [--name NAME] [--version VERSION] [--[no-]interactive] [--force]
       packager check [PROJECT] [--config PATH] [--json]
+      packager workspace [PROJECT] [--since REV] [--json]
       packager build [PROJECT] [--config PATH] [--output DIR] [--format FORMAT] [--platform PLATFORM] [--json]
       packager ci [PROJECT] [--tag TAG] [--reproducible] [BUILD OPTIONS]
       packager run NAME [PROJECT] [--input NAME=VALUE]... [--config PATH] [--dry-run] [--clean] [--revision REV] [--jobs N] [--container IMAGE | --no-container] [--[no-]status] [--no-user-config]
@@ -376,6 +377,8 @@ class Packager::CLI
       init(args)
     when "check"
       check(args)
+    when "workspace"
+      workspace(args)
     when "build"
       build(args)
     when "ci"
@@ -493,6 +496,7 @@ class Packager::CLI
     end
     raise Error.new("check accepts at most one project directory") if args.size > 1
     builder = Builder.new(args[0]? || ".", config, stdout: @stdout, stderr: @stderr)
+    workspace = Packager::Workspace.open(builder.root, builder.manifest) if builder.manifest.workspace
     return @stdout.puts(check_json(builder)) if json
 
     @stdout.puts("valid: #{builder.config_path}")
@@ -500,6 +504,35 @@ class Packager::CLI
     @stdout.puts("formats: #{builder.formats.join(", ")}")
     @stdout.puts("platforms: #{builder.platforms.join(", ")}") unless builder.platforms.empty?
     builder.manifest.repository.try { |repository| @stdout.puts("repository: #{repository}") }
+    workspace.try { |found| @stdout.puts("workspace: #{found.members.join(", ", &.name)}") }
+  end
+
+  private def workspace(args : Array(String)) : Nil
+    since : String? = nil
+    json = false
+    help = false
+    parser = OptionParser.new do |options|
+      options.banner = "Usage: packager workspace [PROJECT] [--since REV] [--json]"
+      options.on("--since REV", "List only the members that changed since the current branch left REV, and those that need them") { |value| since = value }
+      options.on("--json", "Write machine-readable JSON") { json = true }
+      options.on("-h", "--help", "Show this help") { help = true }
+    end
+    parser.parse(args)
+    return @stdout.puts(parser) if help
+    raise Error.new("workspace accepts at most one project directory") if args.size > 1
+
+    top, _ = Git.locate(args[0]? || ".")
+    workspace = Packager::Workspace.open(top)
+    revision = since.as(String?)
+    members = revision ? workspace.affected(revision) : workspace.members
+    if json
+      @stdout.puts(members.map { |member| {name: member.name, version: member.manifest.version, path: member.path, needs: member.needs} }.to_pretty_json)
+    elsif members.empty?
+      @stdout.puts("no member changed since #{revision}")
+    else
+      width = members.max_of(&.name.size)
+      members.each { |member| @stdout.puts("#{member.name.ljust(width)}  #{member.path}") }
+    end
   end
 
   private def build(args : Array(String)) : Nil
@@ -778,8 +811,9 @@ class Packager::CLI
     inputs.select { |input, _| planned.any? { |workflow| workflows[workflow].inputs.has_key?(input) } }
   end
 
-  private def pushed_workflows(manifest : Manifest, ref : String, phase : PushRule::Phase) : Array(String)
-    manifest.pushes.select { |rule| rule.phase == phase && rule.match?(ref) }.flat_map(&.workflows).uniq!
+  # *paths* are the changed files, or `nil` when they are unknown.
+  private def pushed_workflows(manifest : Manifest, ref : String, phase : PushRule::Phase, paths : Array(String)?) : Array(String)
+    manifest.pushes.select { |rule| rule.phase == phase && rule.match?(ref, paths) }.flat_map(&.workflows).uniq!
   end
 
   private def uninstall_hook(args : Array(String)) : Nil
@@ -1086,7 +1120,8 @@ class Packager::CLI
         # Standard output belongs to git push.
         settings.open(project, @stderr, @stderr) do |workspace|
           manifest = workspace.builder.manifest
-          names = name ? [name] : pushed_workflows(manifest, update.ref, :before)
+          paths = PushHook.changed_paths(top, update) unless name
+          names = name ? [name] : pushed_workflows(manifest, update.ref, :before, paths)
           names.each do |workflow|
             @stderr.puts "packager: running #{workflow} for #{update.commit[0, 12]}"
             inputs = name ? settings.inputs : accepted_inputs(manifest, workflow, settings.inputs)
@@ -1095,7 +1130,7 @@ class Packager::CLI
             end
             results << {workflow, update.commit, "Passed in #{CommitStatus.duration(elapsed)}"}
           end
-          background << update unless name || pushed_workflows(manifest, update.ref, :after).empty?
+          background << update unless name || pushed_workflows(manifest, update.ref, :after, paths).empty?
         end
       rescue ex : NotFound
         # A commit without the manifest has no push rules.
@@ -1118,6 +1153,8 @@ class Packager::CLI
   private def start_after_push(top : String, project : String, url : String, update : PushHook::Update, settings : RunSettings) : Nil
     command = [@packager, "hook", "after-push"] + settings.common_arguments(project)
     command.push("--", File.expand_path(project), url, update.ref, update.id, update.commit)
+    # The remote no longer tells the earlier commit once the push has arrived.
+    update.base.try { |base| command << base }
     log = start_detached(top, "packager-push.log", command)
     @stderr.puts "packager: more workflows for #{update.ref} run after the push; their output is in #{log}"
   end
@@ -1125,8 +1162,8 @@ class Packager::CLI
   private def after_push(args : Array(String)) : Nil
     settings = RunSettings.new
     OptionParser.parse(args) { |options| settings.register_common(options) }
-    raise Error.new("hook after-push is run by the push hook; use packager hook install") unless args.size == 5
-    project, url, ref, id, commit = args
+    raise Error.new("hook after-push is run by the push hook; use packager hook install") unless args.size.in?(5, 6)
+    project, url, ref, id, commit = args.first(5)
     settings.revision = commit
     settings.ref = ref
     top, _ = Git.locate(project)
@@ -1135,9 +1172,10 @@ class Packager::CLI
 
     Cancellation.trap do |cancellation|
       PushArrival.wait(top, url, ref, id, cancellation)
+      paths = PushHook.changed_paths(top, PushHook::Update.new(ref, id, commit, args[5]?))
       settings.open(project, @stdout, @stderr) do |workspace|
         manifest = workspace.builder.manifest
-        pushed_workflows(manifest, ref, :after).each do |name|
+        pushed_workflows(manifest, ref, :after, paths).each do |name|
           @stderr.puts "#{Time.utc.to_rfc3339} running #{name} for #{ref} at #{commit[0, 12]}"
           runner = workspace.runner(@stdout, @stderr, nil, @packager, cancellation, settings.jobs,
             accepted_inputs(manifest, name, settings.inputs))

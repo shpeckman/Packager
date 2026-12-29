@@ -72,6 +72,39 @@ actions:
 }
 ```
 
+## Workspaces
+
+A repository with several packages lists their directories in the manifest at its top. Each package has its own manifest:
+
+```yaml
+# packager.yml
+name: demo
+version: 1.0.0
+files: [README.md]
+workspace:
+  members: [packages/*, tools/cli]
+```
+
+```yaml
+# packages/app/packager.yml
+name: app
+version: 2.1.0
+files: [bin/**]
+needs: [core]
+```
+
+```sh
+packager workspace
+packager workspace --since origin/main
+packager build packages/app
+```
+
+- `members` takes directories and patterns, such as `packages/*` or `**/*` for every level. Directories without a manifest are skipped, but each entry has to match at least one member.
+- `needs` names other members. Unknown names, cycles, and two members with the same name are errors, which `packager check` reports too.
+- `packager workspace` lists each member after those it needs, which is the order to build them in. `build` and `run` handle one package at a time.
+- `--since REV` lists the members that changed since the current branch left `REV`, with uncommitted and untracked files, and the members that need them. A changed file outside of all members affects every member.
+- To run workflows on push only for some directories, use [`paths`](automation.md#push-rules).
+
 ## Create a manifest
 
 ```sh

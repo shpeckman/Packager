@@ -51,7 +51,10 @@ module Packager::PushHook
   end
 
   # A pushed ref of the remote and the commit it is to point to.
-  record Update, ref : String, id : String, commit : String
+  #
+  # *base* is the commit it pointed to before, or `nil` when the ref is new or
+  # the repository does not have that commit.
+  record Update, ref : String, id : String, commit : String, base : String? = nil
 
   # Returns the updates in the *input* git gives a pre-push hook.
   #
@@ -68,9 +71,20 @@ module Packager::PushHook
       # A tag may name a tree or a file, which no workflow can check out.
       next unless Git.object_type(root, id) == "commit"
       commit = Git.commit?(root, id) || raise Error.new("could not read the pushed commit #{id}")
-      updates << Update.new(ref, id, commit)
+      # All zeros, which stand for a new ref, name no commit.
+      updates << Update.new(ref, id, commit, Git.commit?(root, words[-1]))
     end
     updates
+  end
+
+  # Returns the files that *update* changes on the remote, relative to the top
+  # of the repository, for `PushRule#match?`.
+  #
+  # A renamed file counts with both paths. Returns `nil` without an
+  # `Update#base`, because the changes are unknown then.
+  def self.changed_paths(root : String, update : Update) : Array(String)?
+    base = update.base || return
+    Git.run(root, "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--no-relative", base, update.commit).split('\0', remove_empty: true)
   end
 
   private def self.file(root : String) : HookFile

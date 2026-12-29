@@ -33,6 +33,7 @@ packager hook install --rules
 ```
 
 - `refs` are patterns for full ref names. `*` does not match a slash, `**` does.
+- `paths`, such as `[packages/core/**, shard.lock]`, runs the rule only when the push changes a matching file. The patterns are relative to the top of the repository, and a moved file counts with both paths. The changes of a new branch or tag are unknown, so its rules always run.
 - `workflows` run in the listed order, each in a clean checkout of the pushed commit.
 - `phase: before`, the default, runs them before the push and stops it on failure. `phase: after` runs them in the background once the ref has reached the remote. Their output goes to `packager-push.log` in the Git directory.
 - After-push workflows are not run when the ref does not reach the remote within ten minutes.

@@ -39,6 +39,11 @@ class Packager::Manifest
   @[JSON::Field(ignore_serialize: pushes.empty?, description: "Workflows that the hook of packager hook install starts for the pushed refs")]
   property pushes : Array(PushRule) = [] of PushRule
 
+  @[JSON::Field(ignore_serialize: needs.empty?, description: "Names of the workspace members that this one needs")]
+  property needs : Array(String) = [] of String
+  @[JSON::Field(ignore_serialize: workspace.nil?, description: "Packages of a monorepo; only read in the manifest at the top of the repository")]
+  property workspace : Workspace? = nil
+
   def initialize(@name : String, @version : String)
   end
 
@@ -104,6 +109,8 @@ class Packager::Manifest
     @workflows.each { |name, workflow| workflow.validate!(name) }
     @workflows.each_key { |name| Workflow.order(@workflows, name) }
     @pushes.each_with_index(1) { |rule, number| rule.validate!("push rule #{number}", @workflows.keys) }
+    raise Error.new("needs must not contain duplicates") if @needs.uniq.size != @needs.size
+    @workspace.try(&.validate!)
   end
 
   private def validate_source_pattern!(pattern : String) : Nil
@@ -126,6 +133,25 @@ class Packager::Manifest
     property files : Array(Mapping) = [] of Mapping
 
     def initialize
+    end
+  end
+
+  # Lists the packages of a monorepo, which `Packager::Workspace` reads.
+  class Workspace
+    include JSON::Serializable
+    include JSON::Serializable::Strict
+    include ManifestRules
+
+    @[JSON::Field(description: "Directories of the members, relative to the top of the repository; may contain glob patterns")]
+    property members : Array(String)
+
+    def initialize(@members : Array(String))
+    end
+
+    # Raises `Error` for a missing or invalid member.
+    def validate! : Nil
+      raise Error.new("workspace needs at least one member") if @members.empty?
+      @members.each { |pattern| validate_relative_path!(pattern, "workspace member") }
     end
   end
 
