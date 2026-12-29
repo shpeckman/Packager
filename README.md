@@ -52,7 +52,7 @@ packager run test
 ## Guides
 
 - [Install Packager](guides/install.md): requirements, curl installer, source installation
-- [Manifest](guides/manifest.md): files, dependencies, packaging actions, platforms, reproducibility
+- [Manifest](guides/manifest.md): files, dependencies, packaging actions, platforms, workspaces, reproducibility
 - [Workflows](guides/workflows.md): caching, matrix, parallel jobs, secrets, containers
 - [Run workflows automatically](guides/automation.md): push hook, timers, runner
 - [User configuration](guides/configuration.md): personal defaults and pre-commit commands

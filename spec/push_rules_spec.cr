@@ -121,11 +121,22 @@ describe Packager::PushRule do
     end
   end
 
+  it "matches changed paths" do
+    rule = Packager::PushRule.from_json({refs: ["refs/heads/*"], workflows: ["test"], paths: ["core/**", "shard.yml"]}.to_json)
+    rule.match?("refs/heads/main", ["README.md", "core/src/a.cr"]).should be_true
+    rule.match?("refs/heads/main", ["README.md", "corelib/a.cr"]).should be_false
+    rule.match?("refs/heads/main").should be_true
+    rule.match?("refs/tags/v1", ["shard.yml"]).should be_false
+  end
+
   {
     {"refs: [main]\n    workflows: [test]", %(/pushes/0/refs/0: Expected to match "^refs/")},
     {"refs: []\n    workflows: [test]", "/pushes/0/refs: Expected at least 1 items"},
     {"refs: [refs/heads/main]\n    workflows: []", "/pushes/0/workflows: Expected at least 1 items"},
     {"refs: [refs/heads/main]\n    workflows: [nope]", "names the unknown workflow"},
+    {"refs: [refs/heads/main]\n    workflows: [test]\n    paths: []", "/pushes/0/paths: Expected at least 1 items"},
+    {"refs: [refs/heads/main]\n    workflows: [test]\n    paths: [/src]", "path pattern must be relative"},
+    {"refs: [refs/heads/main]\n    workflows: [test]\n    paths: ['src/[']", "invalid path pattern"},
   }.each do |(rule, message)|
     it "rejects a rule: #{message}" do
       with_project do |root|
@@ -224,6 +235,44 @@ describe "push rules hook" do
       with_environment(values) { Packager::SecretStore.new(project).set("DEMO_TOKEN", "fake-value") }
       status, stdout, stderr = run_cli(arguments, values)
       status.should eq(0), stdout + stderr
+      recorded(root).should eq("publish refs/tags/v1\n")
+    end
+  end
+
+  it "runs only the rules whose paths changed" do
+    with_project do |root|
+      project, remote, _ = rules_project(root)
+      manifest = File.join(project, "packager.yml")
+      File.write(manifest, File.read(manifest).gsub("workflows: [", "paths: [core/**]\n    workflows: ["))
+      first = commit_all(project)
+      File.write(File.join(project, "README.md"), "other\n")
+      second = commit_all(project)
+      Dir.mkdir(File.join(project, "core"))
+      File.write(File.join(project, "core/file"), "1\n")
+      third = commit_all(project)
+      log = File.join(root, "packager.log")
+
+      status, errors = pre_push(root, project, remote,
+        "HEAD #{second} refs/heads/main #{first}\nHEAD #{second} refs/tags/v1 #{first}\n")
+      status.should eq(0), errors
+      recorded(root).should be_empty
+      errors.should_not contain("run after the push")
+
+      pre_push(root, project, remote, "HEAD #{third} refs/heads/main #{first}\n")[0].should eq(0)
+      recorded(root).should eq("test refs/heads/main\n")
+      # The changes of a new branch are unknown.
+      pre_push(root, project, remote, "HEAD #{second} refs/heads/new #{"0" * 40}\n")[0].should eq(0)
+      recorded(root).should eq("test refs/heads/main\ntest refs/heads/new\n")
+
+      pre_push(root, project, remote, "HEAD #{third} refs/tags/v1 #{second}\n")[0].should eq(0)
+      eventually { File.exists?(log) && File.read(log).includes?("refs/tags/v1 #{third} #{third} #{second}") }.should be_true
+
+      File.delete(File.join(root, "record"))
+      git(project, "push", "--quiet", "origin", "#{second}:refs/tags/v1")
+      arguments = ["hook", "after-push", "--", project, remote, "refs/tags/v1", second, second]
+      run_cli(arguments + [first], environment(root))[0].should eq(0)
+      recorded(root).should be_empty
+      run_cli(arguments, environment(root))[0].should eq(0)
       recorded(root).should eq("publish refs/tags/v1\n")
     end
   end

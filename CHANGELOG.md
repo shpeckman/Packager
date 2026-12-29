@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.18.0] - 2026-12-29
+
+### Added
+
+- add monorepo workspaces and path-aware push rules
+
 ## [0.17.0] - 2026-12-28
 
 ### Added

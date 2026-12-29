@@ -43,6 +43,11 @@ module Packager::ManifestSchema
 
     constrain_workflows(properties["workflows"])
     constrain_pushes(properties["pushes"])
+    properties["needs"].as_h["uniqueItems"] = JSON::Any.new(true)
+    workspace = value_option(properties["workspace"]).as_h
+    workspace["additionalProperties"] = JSON::Any.new(false)
+    workspace["required"] = string_array(["members"])
+    constrain_patterns(workspace["properties"]["members"], min_items: true)
 
     installer = properties["installer"].as_h
     installer["additionalProperties"] = JSON::Any.new(false)
@@ -111,6 +116,8 @@ module Packager::ManifestSchema
       list["uniqueItems"] = JSON::Any.new(true)
     end
     rule["properties"]["refs"]["items"].as_h["pattern"] = JSON::Any.new("^refs/")
+    constrain_patterns(rule["properties"]["paths"], min_items: true)
+    rule["properties"]["paths"].as_h["uniqueItems"] = JSON::Any.new(true)
   end
 
   private def self.constrain_workflows(schema : JSON::Any) : Nil

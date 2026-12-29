@@ -1,5 +1,5 @@
 name: packager
-version: 0.17.0
+version: 0.18.0
 
 crystal: ">= 1.16.0"
 
