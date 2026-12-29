@@ -5,12 +5,8 @@ Packager is a Crystal command-line program that builds Linux packages from `pack
 ## Layout
 
 - `src/packager/cli/`: argument parsing, help text, `init`, the embedded skill
-- `src/packager/manifest/`: manifest types, schema, semantic checks
-- `src/packager/package/`: staging, ELF dependencies, archives, `.run` installer
-- `src/packager/workflow/`: plans, runners, cache, matrix, secrets, containers, timers, runner service
-- `src/packager/git/`: clean checkouts, push hook, commit status
-- `src/packager/ci/`: GitHub and GitLab output
-- `src/packager/system/`: commands, process trees, cancellation, systemd units
+- `src/packager/api.cr`: loads [RepoUtil](https://github.com/shpeckman/repoutil) and makes its types available as `Packager::…`
+- RepoUtil holds everything else: manifest, schema, packages, installer, workflows, git, hooks, forges, timers, runners. Change those there, release it, and move the version in `shard.yml`.
 - `spec/`: specs, with shared helpers in `spec/spec_helper.cr`
 - `plugin/`: agent plugin; `claude/` and `pi/` hold the code for each host, `shared/` what both use
 - `plugin/skills/packager/SKILL.md`: agent skill, embedded in the binary at compile time
@@ -55,7 +51,7 @@ Doc comments are for `crystal docs`:
 ## Changes that belong together
 
 - **Command or option:** help text in `src/packager/cli/cli.cr`, `guides/commands.md`, the guide for the topic, and `SKILL.md`
-- **Manifest field:** types, schema and checks in `src/packager/manifest/`, `guides/manifest.md` or `guides/workflows.md`, and `SKILL.md`
+- **Manifest field:** types, schema and checks in `src/repoutil/manifest/` of RepoUtil, `guides/manifest.md` or `guides/workflows.md`, and `SKILL.md`
 - **`--json` output:** the types in `plugin/claude/types/` and the plugin tests
 - **New guide:** the list in `README.md`
 

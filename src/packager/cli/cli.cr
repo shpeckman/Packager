@@ -46,6 +46,13 @@ class Packager::CLI
       -v, --version  Show packager version
     TEXT
 
+  # Returns the project that a git remote *url* points to, or `nil` when its
+  # host supports no commit statuses.
+  protected def self.adapter?(url : String) : Forge::Adapter?
+    address, provider = HostResolver.resolve(url)
+    Forge.adapter?(address, provider)
+  end
+
   # The size in bytes above which the log of the push hook starts over.
   private REPORT_LOG_LIMIT = 65536
 
@@ -180,16 +187,16 @@ class Packager::CLI
     # Fills the options that were not given from the user configuration. The
     # container and the commit status apply only to a *checkout*; the block
     # returns the repository that would receive the status.
-    def apply_user_config(checkout : Bool, & : -> Repository?) : Nil
+    def apply_user_config(checkout : Bool, & : -> Forge::Adapter?) : Nil
       return if @ignore_config
-      config = Config.load
+      config = UserConfig.load
       merge(config)
       return unless checkout
       @image = config.run.container unless @image_given
       @status = true if @status.nil? && config.run.status && yield
     end
 
-    protected def merge(config : Config) : Nil
+    protected def merge(config : UserConfig) : Nil
       @jobs ||= config.run.jobs
     end
 
@@ -249,11 +256,11 @@ class Packager::CLI
       @inputs.flat_map { |name, value| ["--input", "#{name}=#{value}"] }
     end
 
-    # Returns the repository whose commit gets the status, or `nil` without `--status`.
-    def status_repository(project : String) : Repository?
+    # Returns the project whose commit gets the status, or `nil` without `--status`.
+    def status_adapter(project : String) : Forge::Adapter?
       return unless status?
       raise Error.new("--status requires --clean or --revision, so that the status describes a commit") unless @revision
-      Repository.resolve(Git.push_url(project)) || raise Error.new("--status requires a push remote on GitHub or gitlab.com")
+      CLI.adapter?(Git.open(project).push_url) || raise Error.new("--status requires a push remote on GitHub or gitlab.com")
     end
 
     # Yields the project, or a checkout of the revision when there is one.
@@ -287,7 +294,7 @@ class Packager::CLI
       @interval || Runner::DEFAULT_INTERVAL
     end
 
-    protected def merge(config : Config) : Nil
+    protected def merge(config : UserConfig) : Nil
       super
       @interval ||= config.runner.interval
     end
@@ -332,24 +339,23 @@ class Packager::CLI
       @branches
     end
 
-    # Returns the repository that gets the commit statuses, or `nil` without `--status`.
-    def status_repository(remote : RemoteBranches) : Repository?
+    # Returns the project that gets the commit statuses, or `nil` without `--status`.
+    def status_adapter(remote : RemoteBranches) : Forge::Adapter?
       return unless status?
-      remote.repository || raise Error.new("--status requires a remote on GitHub or gitlab.com")
+      remote.adapter || raise Error.new("--status requires a remote on GitHub or gitlab.com")
     end
 
     # Returns the arguments that `#register_runner` parses back to the same
-    # options, with the *remote* and *branches* that were found.
-    def runner_arguments(project : String, remote : RemoteBranches, branches : Array(String)) : Array(String)
-      arguments = ["--remote", remote.remote]
-      branches.each { |branch| arguments << "--branch" << branch }
+    # options, except for the remote and its branches.
+    def runner_arguments(project : String) : Array(String)
+      arguments = [] of String
       arguments << "--interval" << interval.total_seconds.to_i.to_s unless interval == Runner::DEFAULT_INTERVAL
       arguments + common_arguments(project)
     end
 
     private def valid_branch?(name : String) : Bool
       return false if name.starts_with?('-') || !name.valid_encoding?
-      Command.run("git", ["check-ref-format", "refs/heads/#{name}"]).status.success?
+      Git.open(Dir.current).valid_ref?("refs/heads/#{name}")
     end
   end
 
@@ -415,7 +421,8 @@ class Packager::CLI
     @stderr.puts("packager: #{ex.message}")
     ex.exit_status
   rescue ex : Error
-    @stderr.puts("packager: #{ex.message}")
+    hint = "; run `packager init` to create it" if ex.message.try(&.starts_with?("manifest not found: "))
+    @stderr.puts("packager: #{ex.message}#{hint}")
     1
   rescue ex : OptionParser::InvalidOption | OptionParser::MissingOption
     @stderr.puts("packager: #{ex.message}")
@@ -449,7 +456,7 @@ class Packager::CLI
     project = args[0]? || "."
     interactive = STDIN.tty? && STDERR.tty? if interactive.nil?
     Gum.ensure_available! if interactive
-    formats = Config.load.init.formats || Builder::FORMATS
+    formats = UserConfig.load.init.formats || Manifest::FORMATS
     Dir.mkdir_p(project)
     root = File.realpath(project)
     config = ManifestFile.find(root)
@@ -496,7 +503,10 @@ class Packager::CLI
     end
     raise Error.new("check accepts at most one project directory") if args.size > 1
     builder = Builder.new(args[0]? || ".", config, stdout: @stdout, stderr: @stderr)
-    workspace = Packager::Workspace.open(builder.root, builder.manifest) if builder.manifest.workspace
+    if builder.manifest.workspace && config.nil?
+      # The project need not be in a git repository yet.
+      workspace = RepoUtil::Workspace.open(Repository.new(Git.open(builder.root), builder.root))
+    end
     return @stdout.puts(check_json(builder)) if json
 
     @stdout.puts("valid: #{builder.config_path}")
@@ -521,10 +531,9 @@ class Packager::CLI
     return @stdout.puts(parser) if help
     raise Error.new("workspace accepts at most one project directory") if args.size > 1
 
-    top, _ = Git.locate(args[0]? || ".")
-    workspace = Packager::Workspace.open(top)
+    workspace = RepoUtil.open(args[0]? || ".").workspace
     revision = since.as(String?)
-    members = revision ? workspace.affected(revision) : workspace.members
+    members = revision ? workspace.affected(from: revision) : workspace.members
     if json
       @stdout.puts(members.map { |member| {name: member.name, version: member.manifest.version, path: member.path, needs: member.needs} }.to_pretty_json)
     elsif members.empty?
@@ -607,19 +616,19 @@ class Packager::CLI
       end
       unless settings.list?
         settings.apply_user_config(checkout: !settings.revision.nil?) do
-          configured_repository(project) unless settings.dry_run?
+          configured_adapter(project) unless settings.dry_run?
         end
       end
       settings.check_container!
-      repository = settings.status_repository(project)
+      adapter = settings.status_adapter(project)
       Cancellation.trap do |cancellation|
         settings.open(project, @stdout, @stderr) do |workspace|
           if name
             runner = workspace.runner(@stdout, @stderr, reporter, @packager, cancellation, settings.jobs, settings.inputs)
             if settings.dry_run?
               runner.preview(name)
-            elsif repository && (commit = workspace.commit)
-              CommitStatus.new(repository, commit, name).track(@stderr) { runner.run(name) }
+            elsif adapter && (commit = workspace.commit)
+              CommitStatus.new(adapter, commit, name).track(@stderr) { runner.run(name) }
             else
               runner.run(name)
             end
@@ -759,7 +768,7 @@ class Packager::CLI
       raise Error.new("--pre-commit accepts only a project directory") if args.size > 1
       path = PreCommitHook.install(args[0]? || ".", @packager)
       @stdout.puts("installed #{path}")
-      @stdout.puts("commits now run the pre_commit commands of #{Config.path}")
+      @stdout.puts("commits now run the pre_commit commands of #{UserConfig.path}")
       return
     end
 
@@ -769,7 +778,7 @@ class Packager::CLI
     end
     raise Error.new("hook install accepts at most one project directory") if args.size > 1
     project = args[0]? || "."
-    settings.apply_user_config(checkout: true) { configured_repository(project) }
+    settings.apply_user_config(checkout: true) { configured_adapter(project) }
 
     # Reports an unknown workflow now instead of at the next push.
     settings.open(project, @stdout, @stderr) do |workspace|
@@ -858,7 +867,7 @@ class Packager::CLI
       path, origin = installed
       @stdout.puts(path)
       case origin
-      in .packager? then @stdout.puts("  runs      pre_commit of #{Config.path}")
+      in .packager? then @stdout.puts("  runs      pre_commit of #{UserConfig.path}")
       in .changed?  then @stdout.puts("  note      the hook was changed after its installation")
       in .foreign?  then @stdout.puts("  note      the hook was not installed by Packager")
       end
@@ -930,9 +939,9 @@ class Packager::CLI
     raise Error.new("timer install accepts --schedule only once") if schedules.size > 1
     schedule = schedules.first?.presence || raise Error.new("timer install requires --schedule, for example --schedule daily")
     project = args[0]? || "."
-    settings.apply_user_config(checkout: !settings.revision.nil?) { configured_repository(project) }
+    settings.apply_user_config(checkout: !settings.revision.nil?) { configured_adapter(project) }
     settings.check_container!
-    settings.status_repository(project)
+    settings.status_adapter(project)
     # Reports an unknown workflow now rather than at the first run.
     settings.open(project, @stdout, @stderr) { |workspace| WorkflowPlan.new(workspace.builder.manifest.workflows, name, settings.inputs) }
     Cancellation.trap { |cancellation| settings.pull_image(@stderr, cancellation) }
@@ -1021,11 +1030,11 @@ class Packager::CLI
     # Reports an unknown workflow now rather than at the next commit.
     settings.open(project, @stdout, @stderr) { |workspace| WorkflowPlan.new(workspace.builder.manifest.workflows, name, settings.inputs) }
     remote = settings.remote(project, name, Cancellation.new)
-    settings.apply_user_config(checkout: true) { remote.repository }
-    settings.status_repository(remote)
+    settings.apply_user_config(checkout: true) { remote.adapter }
+    settings.status_adapter(remote)
     branches = settings.existing_branches(remote)
     Cancellation.trap { |cancellation| settings.pull_image(@stderr, cancellation) }
-    path = RunnerService.install(project, name, remote.remote, branches, @packager, settings.runner_arguments(project, remote, branches))
+    path = RunnerService.install(project, name, remote.remote, branches, @packager, settings.runner_arguments(project))
     @stdout.puts("installed #{path}")
     @stdout.puts("#{name} now runs for new commits on #{branches.join(", ")} of #{remote.remote}; packager runner list shows the results")
   end
@@ -1086,7 +1095,7 @@ class Packager::CLI
     state = RunnerState.load(RunnerState.path(RunnerService.unit_name(project, name)))
     Cancellation.trap do |cancellation|
       remote = settings.remote(project, name, cancellation)
-      runner = Runner.new(name, remote, settings.branches, state, @stderr, settings.status_repository(remote), cancellation)
+      runner = Runner.new(name, remote, settings.branches, state, @stderr, settings.status_adapter(remote), cancellation)
       # A failed pull ends the service, which systemd restarts, instead of failing a commit.
       settings.pull_image(@stderr, cancellation)
       runner.watch(settings.interval) do |commit|
@@ -1132,7 +1141,7 @@ class Packager::CLI
           end
           background << update unless name || pushed_workflows(manifest, update.ref, :after, paths).empty?
         end
-      rescue ex : NotFound
+      rescue ex : ProjectNotFoundError
         # A commit without the manifest has no push rules.
         raise ex if name
         @stderr.puts "packager: no workflows for #{update.ref}: #{update.commit[0, 12]} has no manifest"
@@ -1141,9 +1150,9 @@ class Packager::CLI
 
     background.each { |update| start_after_push(top, project, url, update, settings) }
     return if results.empty? || !settings.status?
-    if repository = Repository.resolve(url)
+    if adapter = CLI.adapter?(url)
       results.group_by(&.[0]).each do |workflow, passed|
-        start_report(top, repository, workflow, passed.map { |_, commit, description| {commit, description} }.uniq!(&.[0]))
+        start_report(top, adapter, workflow, passed.map { |_, commit, description| {commit, description} }.uniq!(&.[0]))
       end
     else
       @stderr.puts "packager: no commit status, the remote is not on GitHub or gitlab.com"
@@ -1167,7 +1176,7 @@ class Packager::CLI
     settings.revision = commit
     settings.ref = ref
     top, _ = Git.locate(project)
-    repository = Repository.resolve(url) if settings.status?
+    adapter = CLI.adapter?(url) if settings.status?
     failures = [] of String
 
     Cancellation.trap do |cancellation|
@@ -1180,8 +1189,8 @@ class Packager::CLI
           runner = workspace.runner(@stdout, @stderr, nil, @packager, cancellation, settings.jobs,
             accepted_inputs(manifest, name, settings.inputs))
           begin
-            if repository
-              CommitStatus.new(repository, commit, name).track(@stderr) { runner.run(name) }
+            if adapter
+              CommitStatus.new(adapter, commit, name).track(@stderr) { runner.run(name) }
             else
               runner.run(name)
             end
@@ -1200,7 +1209,7 @@ class Packager::CLI
 
   # Starts *command* so that it outlives the push, and returns the path of its log.
   private def start_detached(top : String, log_name : String, command : Array(String)) : String
-    log = Git.path(top, log_name)
+    log = Git.open(top).path(log_name)
     # A session of its own keeps the process alive when the terminal closes.
     Process.find_executable("setsid").try { |setsid| command = [setsid] + command }
     # An earlier process may still be writing, so only a large log starts over.
@@ -1213,8 +1222,8 @@ class Packager::CLI
   end
 
   # The host accepts a status only after the push, which waits for the hook to end.
-  private def start_report(top : String, repository : Repository, name : String, results : Array({String, String})) : Nil
-    command = [@packager, "hook", "report", "--", repository.host, repository.owner, repository.name, name]
+  private def start_report(top : String, adapter : Forge::Adapter, name : String, results : Array({String, String})) : Nil
+    command = [@packager, "hook", "report", "--", "https://#{adapter.client.host}/#{adapter.path}", name]
     results.each { |commit, description| command << commit << description }
     log = start_detached(top, "packager-status.log", command)
     @stderr.puts("packager: the commit status follows after the push; problems are logged to #{log}")
@@ -1222,11 +1231,12 @@ class Packager::CLI
 
   private def report_status(args : Array(String)) : Nil
     args.shift if args.first? == "--"
-    raise Error.new("hook report is run by the push hook; use packager run --status") if args.size < 6 || args.size.odd?
-    host, owner, repository, name = args
+    raise Error.new("hook report is run by the push hook; use packager run --status") if args.size < 4 || args.size.odd?
+    url, name = args
+    adapter = CLI.adapter?(url) || raise Error.new("#{url} supports no commit statuses")
     patience = CommitStatus::PATIENCE
-    failures = args[4..].each_slice(2).compact_map do |(commit, description)|
-      CommitStatus.new(Repository.new(host, owner, repository), commit, name)
+    failures = args[2..].each_slice(2).compact_map do |(commit, description)|
+      CommitStatus.new(adapter, commit, name)
         .post_when_available(CommitStatus::State::Success, description, patience)
       nil
     rescue ex : Error
@@ -1253,17 +1263,17 @@ class Packager::CLI
   # Runs the user's pre-commit commands in the repository of the working directory.
   private def pre_commit(args : Array(String)) : Nil
     raise Error.new("hook pre-commit accepts no arguments") unless args.empty?
-    commands = Config.load.pre_commit
+    commands = UserConfig.load.pre_commit
     root = Git.locate(".")[0]
     Cancellation.trap do |cancellation|
       @exit_status = PreCommitHook.run(root, commands, cancellation, @stderr)
     end
   end
 
-  # Returns the repository whose commit status a configured `run.status` sets,
+  # Returns the project whose commit status a configured `run.status` sets,
   # or `nil` when *project* has no remote on a supported host.
-  private def configured_repository(project : String) : Repository?
-    Repository.resolve(Git.push_url(project))
+  private def configured_adapter(project : String) : Forge::Adapter?
+    CLI.adapter?(Git.open(project).push_url)
   rescue Error
     nil
   end
@@ -1281,12 +1291,12 @@ class Packager::CLI
     parser.parse(args)
     return @stdout.puts(parser) if help
     raise Error.new("config accepts no arguments") unless args.empty?
-    return @stdout.puts(ConfigSchema.document.to_pretty_json) if schema
+    return @stdout.puts(UserConfigSchema.document.to_pretty_json) if schema
 
-    config = Config.load
+    config = UserConfig.load
     return @stdout.puts(config_json(config)) if json
-    note = " (not present, defaults apply)" unless File.exists?(Config.path)
-    @stdout.puts("#{Config.path}#{note}")
+    note = " (not present, defaults apply)" unless File.exists?(UserConfig.path)
+    @stdout.puts("#{UserConfig.path}#{note}")
     commands = config.pre_commit.map { |command| Process.quote(command) }
     {
       "run.jobs"        => (config.run.jobs || 1).to_s,
@@ -1294,22 +1304,22 @@ class Packager::CLI
       "run.status"      => (config.run.status || false).to_s,
       "runner.interval" => "#{(config.runner.interval || Runner::DEFAULT_INTERVAL).total_seconds.to_i}s",
       "package.command" => config.package.command.try { |command| Process.quote(command) } || "none",
-      "init.formats"    => (config.init.formats || Builder::FORMATS).join(", "),
+      "init.formats"    => (config.init.formats || Manifest::FORMATS).join(", "),
       "pre_commit"      => commands.empty? ? "none" : commands.join("\n" + " " * 19),
     }.each { |field, value| @stdout.puts("  #{field.ljust(15)}  #{value}") }
   end
 
-  private def config_json(config : Config) : String
+  private def config_json(config : UserConfig) : String
     {
-      path:   Config.path,
-      exists: File.exists?(Config.path),
+      path:   UserConfig.path,
+      exists: File.exists?(UserConfig.path),
       run:    {
         jobs:      config.run.jobs || 1,
         container: config.run.container,
         status:    config.run.status || false,
       },
       runner:     {interval: (config.runner.interval || Runner::DEFAULT_INTERVAL).total_seconds.to_i},
-      init:       {formats: config.init.formats || Builder::FORMATS},
+      init:       {formats: config.init.formats || Manifest::FORMATS},
       package:    {command: config.package.command},
       pre_commit: config.pre_commit,
     }.to_pretty_json
@@ -1337,8 +1347,8 @@ class Packager::CLI
     raise Error.new("package accepts at most one project directory") if args.size > 1
 
     builder = Builder.new(args[0]? || ".", config, stdout: @stdout, stderr: @stderr)
-    command = Config.load.package.command
-    raise Error.new("no command to release with; set package.command in #{Config.path}") unless command
+    command = UserConfig.load.package.command
+    raise Error.new("no command to release with; set package.command in #{UserConfig.path}") unless command
     settings = builder.manifest.package
     publish = release.as?(Bool)
     publish = settings.release && !local if publish.nil?
@@ -1586,7 +1596,7 @@ class Packager::CLI
       return
     end
 
-    merge = Merge.new(project, config)
+    merge = ArtifactMerge.new(project, config)
     written = merge.run(args)
     if json
       @stdout.puts({files: written}.to_pretty_json)

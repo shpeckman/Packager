@@ -177,7 +177,7 @@ describe "--container" do
         project.environment["PATH"] = tools
         status, _, errors = project.run
         status.should eq(1)
-        errors.should contain("could not run podman")
+        errors.should contain("the podman program was not found")
       end
     end
 

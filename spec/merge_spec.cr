@@ -18,7 +18,7 @@ private def with_split_build(repository : String? = "example/demo", &)
   end
 end
 
-describe Packager::Merge do
+describe Packager::ArtifactMerge do
   it "writes the same install script as one build of all platforms" do
     with_split_build do |root, artifacts|
       script = File.join(root, "dist/install.sh")

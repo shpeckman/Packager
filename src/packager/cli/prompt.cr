@@ -47,15 +47,15 @@ class Packager::Gum
     end
   end
 
-  private def run_gum(args : Array(String)) : Command::Result
+  private def run_gum(args : Array(String)) : Executor::Result
     output = IO::Memory.new
     status = Process.run("gum", args, input: STDIN, output: output, error: STDERR)
-    Command::Result.new(output.to_s, status)
+    Executor::Result.new(status, output.to_s, "")
   rescue ex : IO::Error
     raise Error.new("could not run gum: #{ex.message}")
   end
 
-  private def ensure_success!(result : Command::Result) : Nil
+  private def ensure_success!(result : Executor::Result) : Nil
     unless result.status.success?
       raise Error.new("interactive prompt cancelled")
     end

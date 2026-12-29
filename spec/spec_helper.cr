@@ -62,6 +62,11 @@ def create_action_project(root : String, pre : String? = nil, post : String? = n
   File.write(path, manifest.to_pretty_json + '\n')
 end
 
+# Returns the project behind a git remote *url*, or `nil` if its server takes no commit statuses.
+def adapter_for(url : String) : Packager::Forge::Adapter?
+  Packager::Forge.adapter?(*Packager::HostResolver.resolve(url))
+end
+
 # Runs the CLI outside of any CI job unless *environment* says otherwise.
 def run_cli(args : Array(String), environment = {} of String => String) : {Int32, String, String}
   output = IO::Memory.new

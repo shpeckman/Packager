@@ -18,7 +18,7 @@ private def publish(root : String, tag : String = "v1.2.3", latest : String = "h
   File.write(binary, "#!/bin/sh\n[ \"$1\" = --help ] && echo '#{help}' || echo #{tag}\n")
   File.chmod(binary, 0o755)
   archive = {"Packager", tag.lchop('v'), machine}.to_a.compact.join('-') + ".tar.gz"
-  Packager::Command.run!("tar", ["-czf", File.join(assets, archive), "-C", File.join(root, "package"), "bin"])
+  Packager::Executor.run!("tar", ["-czf", File.join(assets, archive), "-C", File.join(root, "package"), "bin"])
   File.write(File.join(assets, "#{archive}.sha256"), "#{Packager::Checksum.file(File.join(assets, archive))}  #{archive}\n")
 
   write_tool(root, "uname", %([ "$1" = -m ] && echo "${FAKE_MACHINE:-x86_64}" || echo Linux\n))
@@ -119,7 +119,7 @@ describe "install.sh" do
         "https://github.com/shpeckman/Packager/releases/download/v1.2.3/Packager-1.2.3-x86_64.tar.gz",
         "https://github.com/shpeckman/Packager/releases/download/v1.2.3/Packager-1.2.3-x86_64.tar.gz.sha256",
       ])
-      Packager::Command.run!(File.join(root, "home/.local/bin/packager"), ["--version"]).should contain("v1.2.3")
+      Packager::Executor.run!(File.join(root, "home/.local/bin/packager"), ["--version"]).should contain("v1.2.3")
       Dir.children(File.join(root, "home/.local/bin")).should eq(["packager"])
     end
   end

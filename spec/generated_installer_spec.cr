@@ -199,7 +199,7 @@ describe "generated install.sh" do
       output.should contain("Add #{root}/home/.local/bin to PATH to run demo.")
       status.should eq(0)
       program = File.join(root, "home/.local/bin/demo")
-      Packager::Command.run!(program, [] of String).should eq("packaged\n")
+      Packager::Executor.run!(program, [] of String).should eq("packaged\n")
       requests(root).should eq(["#{RELEASES}/v1.2.0/demo-1.2.0.run"])
 
       File.write(program, "#!/bin/sh\necho old\n")

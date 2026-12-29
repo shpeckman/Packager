@@ -66,7 +66,7 @@ describe "packager workspace" do
 
       write(root, "README.md", "outside\n")
       listed(root, "--since", "HEAD").should eq(["core", "lib", "app", "cli"])
-      refused(root, "--since", "nope").should contain(%("nope" is not a commit))
+      refused(root, "--since", "nope").should contain("nope is not a commit")
     end
   end
 
@@ -120,6 +120,8 @@ describe "packager workspace" do
       status.should eq(0), stderr
       stdout.should contain("workspace: core, lib, app, cli\n")
       run_cli(["check", File.join(root, "packages/app")])[0].should eq(0)
+      FileUtils.rm_rf(File.join(root, ".git"))
+      run_cli(["check", root])[1].should contain("workspace: core, lib, app, cli\n")
     end
   end
 end
@@ -129,7 +131,7 @@ describe Packager::Workspace do
     with_workspace do |root|
       write_root(root, ["packages/*", "packages/core/plugins/*"])
       write_member(root, "packages/core/plugins/x", "x")
-      workspace = Packager::Workspace.open(root)
+      workspace = RepoUtil.open(root).workspace
       workspace.member_at("packages/core/src/main").try(&.name).should eq("core")
       workspace.member_at("packages/core/plugins/x/src/main").try(&.name).should eq("x")
       workspace.member_at("packages/corelib/file").should be_nil

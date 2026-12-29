@@ -31,11 +31,11 @@ describe Packager do
       Packager::Artifact.verify(installer).should be_true
       File.chmod(installer, 0o755)
       prefix = File.join(root, "installed prefix")
-      Packager::Command.run!(installer, ["--prefix", prefix])
+      Packager::Executor.run!(installer, ["--prefix", prefix])
       File.read(File.join(prefix, "assets/data.txt")).should eq("asset\n")
       File.read(File.join(prefix, "lib/example/library.txt")).should eq("dependency\n")
       File.info(File.join(prefix, "bin/demo")).permissions.owner_execute?.should be_true
-      Packager::Command.run!(File.join(prefix, "bin/demo"), [] of String).should eq("packaged\n")
+      Packager::Executor.run!(File.join(prefix, "bin/demo"), [] of String).should eq("packaged\n")
     end
   end
 
@@ -72,7 +72,7 @@ describe Packager do
       artifact = Packager::Builder.new(root).build.first
       listing = Packager::Artifact.inspect(artifact.path).entries
       listing.should_not contain("./lib/example/library.txt")
-      verbose = Packager::Command.run!("tar", ["-tvzf", artifact.path])
+      verbose = Packager::Executor.run!("tar", ["-tvzf", artifact.path])
       verbose.should contain("-rwxr-xr-x")
       verbose.should contain("-rw-r--r--")
       verbose.should_not contain("lib/example")
@@ -189,17 +189,17 @@ describe Packager do
       File.write(victim, "unchanged\n")
       File.symlink(victim, File.join(prefix, "bin/demo"))
       expect_raises(Packager::Error, "destination contains a symbolic link") do
-        Packager::Command.run!(installer, ["--prefix", prefix])
+        Packager::Executor.run!(installer, ["--prefix", prefix])
       end
       File.read(victim).should eq("unchanged\n")
       File.delete(File.join(prefix, "bin/demo"))
-      Packager::Command.run!(installer, ["--prefix", prefix])
+      Packager::Executor.run!(installer, ["--prefix", prefix])
       File.read(File.join(prefix, "bin/demo")).should contain("echo packaged")
 
       FileUtils.rm_rf(File.join(prefix, "assets"))
       File.symlink(outside, File.join(prefix, "assets"))
       expect_raises(Packager::Error, "destination contains a symbolic link") do
-        Packager::Command.run!(installer, ["--prefix", prefix])
+        Packager::Executor.run!(installer, ["--prefix", prefix])
       end
       File.read(victim).should eq("unchanged\n")
       Dir.children(outside).should eq(["victim"])
@@ -216,14 +216,14 @@ describe Packager do
       File.write(File.join(prefix, "README.md"), "another program\n")
       File.write(File.join(prefix, "bin/other"), "unrelated\n")
 
-      result = Packager::Command.run(installer, ["--prefix", prefix])
+      result = Packager::Executor.run(installer, ["--prefix", prefix])
       result.status.exit_code.should eq(1)
-      result.output.should contain("these files already exist:\n  #{prefix}/README.md\nNothing was installed.")
-      result.output.should_not contain("bin/other")
+      result.combined.should contain("these files already exist:\n  #{prefix}/README.md\nNothing was installed.")
+      result.combined.should_not contain("bin/other")
       File.read(File.join(prefix, "README.md")).should eq("another program\n")
       Dir.children(prefix).sort.should eq(["README.md", "bin"])
 
-      Packager::Command.run!(installer, ["--force", "--prefix", prefix])
+      Packager::Executor.run!(installer, ["--force", "--prefix", prefix])
       File.read(File.join(prefix, "README.md")).should eq(File.read(File.join(root, "README.md")))
       File.read(File.join(prefix, "bin/other")).should eq("unrelated\n")
     end
@@ -239,15 +239,15 @@ describe Packager do
       Dir.mkdir_p(prefix)
       File.write(File.join(prefix, "assets"), "a file\n")
       expect_raises(Packager::Error, "  #{prefix}/assets\n") do
-        Packager::Command.run!(installer, ["--prefix", prefix])
+        Packager::Executor.run!(installer, ["--prefix", prefix])
       end
-      Packager::Command.run!(installer, ["--prefix", prefix, "--force"])
+      Packager::Executor.run!(installer, ["--prefix", prefix, "--force"])
       File.file?(File.join(prefix, "assets/data.txt")).should be_true
 
       prefix = File.join(root, "directory-for-file")
       Dir.mkdir_p(File.join(prefix, "README.md/kept"))
       expect_raises(Packager::Error, "a directory is in the place of a packaged file: #{prefix}/README.md") do
-        Packager::Command.run!(installer, ["--prefix", prefix, "--force"])
+        Packager::Executor.run!(installer, ["--prefix", prefix, "--force"])
       end
       Dir.children(prefix).should eq(["README.md"])
     end
@@ -264,7 +264,7 @@ describe Packager do
       Dir.mkdir_p(existing)
       File.write(File.join(existing, "private"), "mine\n")
       File.chmod(existing, 0o700)
-      Packager::Command.run!(installer, ["--prefix", prefix])
+      Packager::Executor.run!(installer, ["--prefix", prefix])
       File.info(existing).permissions.value.should eq(0o700)
       File.info(File.join(prefix, "lib/example")).permissions.value.should eq(0o755)
       File.file?(File.join(existing, "data.txt")).should be_true
@@ -284,7 +284,7 @@ describe Packager do
       # Root can write anywhere.
       next if File::Info.writable?(existing)
       expect_raises(Packager::Error, "cannot write to #{existing}; rerun with suitable permissions") do
-        Packager::Command.run!(installer, ["--prefix", prefix])
+        Packager::Executor.run!(installer, ["--prefix", prefix])
       end
       Dir.children(prefix).should eq(["lib"])
     end
@@ -301,7 +301,7 @@ describe Packager do
       File.symlink("real", link)
       {link, "#{link}/", "#{link}//"}.each do |prefix|
         expect_raises(Packager::Error, /installation prefix must not be a symbolic link: #{Regex.escape(link)}\z/) do
-          Packager::Command.run!(installer, ["--prefix", prefix])
+          Packager::Executor.run!(installer, ["--prefix", prefix])
         end
       end
       Dir.children(File.join(root, "real")).should be_empty
@@ -320,14 +320,14 @@ describe Packager do
       installer = Packager::Builder.new(root).build.first.path
       Packager::Artifact.verify(installer)
       prefix = File.join(root, "prefix")
-      Packager::Command.run!(installer, ["--prefix", prefix])
+      Packager::Executor.run!(installer, ["--prefix", prefix])
       names.each { |name| File.read(File.join(prefix, "assets", name)).should eq("packaged\n") }
 
-      Packager::Command.run!(installer, ["--prefix", prefix])
+      Packager::Executor.run!(installer, ["--prefix", prefix])
       names.each { |name| File.write(File.join(prefix, "assets", name), "edited\n") }
-      result = Packager::Command.run(installer, ["--prefix", prefix])
+      result = Packager::Executor.run(installer, ["--prefix", prefix])
       result.status.exit_code.should eq(1)
-      names.each { |name| result.output.should contain("  #{prefix}/assets/#{name}\n") }
+      names.each { |name| result.combined.should contain("  #{prefix}/assets/#{name}\n") }
       names.each { |name| File.read(File.join(prefix, "assets", name)).should eq("edited\n") }
 
       victim = File.join(root, "victim")
@@ -336,7 +336,7 @@ describe Packager do
       File.delete(linked)
       File.symlink(victim, linked)
       expect_raises(Packager::Error, "destination contains a symbolic link: #{linked}") do
-        Packager::Command.run!(installer, ["--prefix", prefix, "--force"])
+        Packager::Executor.run!(installer, ["--prefix", prefix, "--force"])
       end
       File.read(victim).should eq("unchanged\n")
     end
@@ -390,7 +390,7 @@ describe Packager do
 
       prefix = File.join(root, "empty-prefix")
       installer = artifacts.find! { |artifact| artifact.format == "run" }.path
-      Packager::Command.run!(installer, ["--prefix", prefix])
+      Packager::Executor.run!(installer, ["--prefix", prefix])
       File.directory?(File.join(prefix, "assets/empty/nested")).should be_true
     end
   end
@@ -679,7 +679,7 @@ describe Packager do
 
       status, _, _ = run_cli(["build", root, "--format", "tar.gz"])
       status.should eq(0)
-      listing = Packager::Command.run!("tar", ["-tzf", File.join(root, "dist/sample-0.1.0.tar.gz")]).lines
+      listing = Packager::Executor.run!("tar", ["-tzf", File.join(root, "dist/sample-0.1.0.tar.gz")]).lines
       listing.should contain("./share/doc/sample/README.md")
       listing.should contain("./share/doc/sample/LICENSE")
       listing.should_not contain("./README.md")
@@ -754,7 +754,7 @@ describe Packager do
         status, _, errors = run_cli(["build", root])
         errors.should be_empty
         status.should eq(0)
-        listing = Packager::Command.run!("tar", ["-tzf", File.join(root, "dist/sample-1.0.0.tar.gz")]).lines
+        listing = Packager::Executor.run!("tar", ["-tzf", File.join(root, "dist/sample-1.0.0.tar.gz")]).lines
         listing.reject(&.ends_with?('/')).select(/README|LICENSE|notes|sample$/).sort.should eq(expected)
       end
     end
@@ -766,7 +766,7 @@ describe Packager do
       File.write(File.join(root, "LICENSE/MIT.txt"), "license\n")
       run_cli(["init", root, "--name", "sample"])[0].should eq(0)
       run_cli(["build", root, "--format", "tar.gz"])[0].should eq(0)
-      listing = Packager::Command.run!("tar", ["-tzf", File.join(root, "dist/sample-0.1.0.tar.gz")]).lines
+      listing = Packager::Executor.run!("tar", ["-tzf", File.join(root, "dist/sample-0.1.0.tar.gz")]).lines
       listing.should contain("./share/doc/sample/LICENSE/MIT.txt")
     end
   end
@@ -786,7 +786,7 @@ describe Packager do
       prefix = File.join(root, "not-created")
 
       expect_raises(Packager::Error, "embedded archive is invalid") do
-        Packager::Command.run!(truncated, ["--prefix", prefix])
+        Packager::Executor.run!(truncated, ["--prefix", prefix])
       end
       Dir.exists?(prefix).should be_false
     end
@@ -822,7 +822,7 @@ describe Packager do
       write_manifest(root, formats: ["run"])
       installer = Packager::Builder.new(root).build.first.path
       prefix = File.join(root, "umask-prefix")
-      Packager::Command.run!("sh", ["-c", "umask 077; exec \"$1\" --prefix \"$2\"", "sh", installer, prefix])
+      Packager::Executor.run!("sh", ["-c", "umask 077; exec \"$1\" --prefix \"$2\"", "sh", installer, prefix])
 
       (File.info(File.join(prefix, "bin/demo")).permissions.value & 0o777).should eq(0o755)
       (File.info(File.join(prefix, "README.md")).permissions.value & 0o777).should eq(0o644)
@@ -970,10 +970,10 @@ describe Packager do
 
   it "redirects command stdout without losing stderr diagnostics" do
     output = IO::Memory.new
-    result = Packager::Command.run("sh", ["-c", "printf captured; printf diagnostic >&2"], stdout: output)
+    result = Packager::Executor.run("sh", ["-c", "printf captured; printf diagnostic >&2"], output: output)
     result.status.success?.should be_true
     output.to_s.should eq("captured")
-    result.output.should eq("diagnostic")
+    result.errors.should eq("diagnostic")
   end
 
   it "checks a manifest without building" do
@@ -1140,7 +1140,7 @@ describe Packager do
       errors.lines.any?(&.starts_with?("::warning")).should be_false
 
       log = IO::Memory.new
-      Packager::GitHub.new(log).error("50%\r\n::warning::x")
+      Packager::Reporter::GitHub.new(log).error("50%\r\n::warning::x")
       log.to_s.should eq("::error title=packager::50%25%0D%0A::warning::x\n")
     end
   end
