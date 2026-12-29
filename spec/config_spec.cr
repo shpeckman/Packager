@@ -174,7 +174,7 @@ describe "pre-commit hook" do
       environment = project.environment.merge({"GIT_INDEX_FILE" => "/example/index"})
       Packager::PreCommitHook.install(project.path, "packager")
       with_environment(environment) do
-        commands = Packager::Config.load.pre_commit
+        commands = Packager::UserConfig.load.pre_commit
         Packager::PreCommitHook.run(project.path, commands, Packager::Cancellation.new, IO::Memory.new).should eq 0
       end
       File.read(File.join(project.path, "index")).strip.should eq "/example/index"

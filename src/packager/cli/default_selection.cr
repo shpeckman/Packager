@@ -1,5 +1,3 @@
-require "../manifest/manifest"
-
 # The files that `packager init` selects for a new project.
 module Packager::DefaultSelection
   FILES     = ["bin/**", "lib/**", "share/**", "assets/**"]

@@ -103,7 +103,7 @@ private class RunnerProject
   def runner(branches = ["main"], log : IO = IO::Memory.new, status = false, cancellation = Packager::Cancellation.new) : Packager::Runner
     remote = Packager::RemoteBranches.new(path, "origin", unit, cancellation)
     state = Packager::RunnerState.load(state_path)
-    Packager::Runner.new("test", remote, branches, state, log, status ? remote.repository : nil, cancellation)
+    Packager::Runner.new("test", remote, branches, state, log, status ? remote.adapter : nil, cancellation)
   end
 
   # Polls once and returns the tested commits and whether every branch could be looked at.
@@ -212,7 +212,7 @@ describe "runners" do
         runner = project.runner(log: log)
         File.rename(project.remote, "#{project.remote}.away")
         2.times { project.poll(runner).should eq({[] of String, false}) }
-        log.to_s.lines.count(&.starts_with?("packager: git: ")).should eq(1)
+        log.to_s.lines.count(&.starts_with?("packager: cannot read ")).should eq(1)
         File.rename("#{project.remote}.away", project.remote)
         project.poll(runner).should eq({[project.commit], true})
       end

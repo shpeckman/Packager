@@ -1146,8 +1146,8 @@ describe "workflow engine" do
         "ssh://git@altssh.gitlab.com:443/a/demo.git" => "gitlab.com a/demo",
         "https://gitlab.com/group/../demo"           => nil,
       }.each do |url, expected|
-        repository = Packager::Repository.parse(url)
-        repository.try { |found| "#{found.host} #{found}" }.should eq(expected)
+        adapter = adapter_for(url)
+        adapter.try { |found| "#{found.client.host} #{found.path}" }.should eq(expected)
       end
     end
 
@@ -1202,9 +1202,9 @@ describe "workflow engine" do
     it "waits until the commit is available" do
       with_project do |root|
         body = %(test "$(wc -l < '#{root}/gh.log')" -ge 3 && exit 0\necho "gh: No commit found for SHA (HTTP 422)" >&2\nexit 1)
-        repository = Packager::Repository.new("github.com", "acme", "demo")
+        adapter = adapter_for("https://github.com/acme/demo").not_nil!
         with_environment(fake_gh(root, body)) do
-          Packager::CommitStatus.new(repository, "a" * 40, "test")
+          Packager::CommitStatus.new(adapter, "a" * 40, "test")
             .post_when_available(Packager::CommitStatus::State::Success, "Passed", 1.second, 1.millisecond)
         end
         gh_calls(root).size.should eq(3)
@@ -1213,8 +1213,8 @@ describe "workflow engine" do
 
     it "stops waiting at its limit and at a refusal" do
       with_project do |root|
-        repository = Packager::Repository.new("github.com", "acme", "demo")
-        report = Packager::CommitStatus.new(repository, "a" * 40, "test")
+        adapter = adapter_for("https://github.com/acme/demo").not_nil!
+        report = Packager::CommitStatus.new(adapter, "a" * 40, "test")
         with_environment(fake_gh(root, %(echo "gh: No commit found for SHA (HTTP 422)" >&2\nexit 1))) do
           expect_raises(Packager::CommitStatus::Unavailable) do
             report.post_when_available(Packager::CommitStatus::State::Success, "Passed", 5.milliseconds, 1.millisecond)
@@ -1266,9 +1266,9 @@ describe "workflow engine" do
     it "waits until GitLab has the commit" do
       with_project do |root|
         body = %(test "$(wc -l < '#{root}/glab.log')" -ge 3 && exit 0\necho "glab: 404 Commit Not Found (HTTP 404)" >&2\nexit 1)
-        repository = Packager::Repository.new("gitlab.com", "acme", "demo")
+        adapter = adapter_for("https://gitlab.com/acme/demo").not_nil!
         with_environment(fake_glab(root, body)) do
-          Packager::CommitStatus.new(repository, "a" * 40, "test")
+          Packager::CommitStatus.new(adapter, "a" * 40, "test")
             .post_when_available(Packager::CommitStatus::State::Success, "Passed", 1.second, 1.millisecond)
         end
         glab_calls(root).size.should eq(3)
@@ -1277,8 +1277,8 @@ describe "workflow engine" do
 
     it "stops at a refusal by GitLab" do
       with_project do |root|
-        repository = Packager::Repository.new("gitlab.com", "acme", "demo")
-        report = Packager::CommitStatus.new(repository, "a" * 40, "test")
+        adapter = adapter_for("https://gitlab.com/acme/demo").not_nil!
+        report = Packager::CommitStatus.new(adapter, "a" * 40, "test")
         ["glab: 403 Forbidden (HTTP 403)", "glab: HTTP 401"].each do |message|
           with_environment(fake_glab(root, %(echo "#{message}" >&2\nexit 1))) do
             error = expect_raises(Packager::Error, message) do
@@ -1293,8 +1293,8 @@ describe "workflow engine" do
 
     it "accepts a GitLab status that is already pending" do
       with_project do |root|
-        repository = Packager::Repository.new("gitlab.com", "acme", "demo")
-        report = Packager::CommitStatus.new(repository, "a" * 40, "test")
+        adapter = adapter_for("https://gitlab.com/acme/demo").not_nil!
+        report = Packager::CommitStatus.new(adapter, "a" * 40, "test")
         body = %(echo "glab: Cannot transition status via :enqueue from :pending (HTTP 400)" >&2\nexit 1)
         with_environment(fake_glab(root, body)) do
           report.post(Packager::CommitStatus::State::Pending, "Running")
@@ -1307,8 +1307,8 @@ describe "workflow engine" do
 
     it "limits how long a command may take" do
       elapsed = Time.measure do
-        expect_raises(Packager::Command::TimedOut, "did not finish within") do
-          Packager::Command.run("sleep", ["30"], limit: 1.second)
+        expect_raises(Packager::TimeoutError, "did not finish within") do
+          Packager::Executor.run("sleep", ["30"], limits: Packager::Limits.new(timeout: 1.second))
         end
       end
       elapsed.should be < 10.seconds
@@ -1317,11 +1317,11 @@ describe "workflow engine" do
     it "accepts only hosts that serve GitHub or GitLab" do
       with_project do |root|
         with_environment(fake_gh(root, %(echo '{"hosts":{}}')).merge({"GH_HOST" => "git.example.invalid"})) do
-          Packager::Repository.resolve("https://github.com/acme/demo.git").to_s.should eq("acme/demo")
-          Packager::Repository.resolve("https://git.example.invalid/acme/demo.git").to_s.should eq("acme/demo")
-          Packager::Repository.resolve("https://gitlab.com/acme/tools/demo.git").to_s.should eq("acme/tools/demo")
-          Packager::Repository.resolve("https://github.com/acme/tools/demo.git").should be_nil
-          Packager::Repository.resolve("https://tangled.org/acme.example/demo").should be_nil
+          adapter_for("https://github.com/acme/demo.git").try(&.path).should eq("acme/demo")
+          adapter_for("https://git.example.invalid/acme/demo.git").try(&.path).should eq("acme/demo")
+          adapter_for("https://gitlab.com/acme/tools/demo.git").try(&.path).should eq("acme/tools/demo")
+          adapter_for("https://github.com/acme/tools/demo.git").should be_nil
+          adapter_for("https://tangled.org/acme.example/demo").should be_nil
         end
       end
     end
@@ -1349,7 +1349,7 @@ describe "workflow engine" do
             "https://github.com/a/demo.git" => "https://github.com/a/demo.git",
           }.each do |url, expected|
             git(project, "config", "remote.pushDefault", url)
-            Packager::Git.push_url(project).should eq(expected)
+            Packager::Git.open(project).push_url.should eq(expected)
           end
         end
       end
@@ -1373,7 +1373,7 @@ describe "workflow engine" do
           CONFIG
         with_environment(fake_gh(root).merge({"GIT_CONFIG_GLOBAL" => config})) do
           git(project, "config", "remote.pushDefault", "gh:o/r")
-          Packager::Git.push_url(project).should eq("https://a.example.invalid/o/r")
+          Packager::Git.open(project).push_url.should eq("https://a.example.invalid/o/r")
         end
       end
     end
@@ -1385,7 +1385,7 @@ describe "workflow engine" do
           branch = git(project, "symbolic-ref", "--short", "HEAD")
           git(project, "tag", branch)
           git(project, "config", "branch.#{branch}.pushRemote", "https://github.com/fork/demo.git")
-          Packager::Git.push_url(project).should eq("https://github.com/fork/demo.git")
+          Packager::Git.open(project).push_url.should eq("https://github.com/fork/demo.git")
         end
       end
     end
@@ -1394,9 +1394,9 @@ describe "workflow engine" do
       with_project do |root|
         project, _ = status_project(root, %(test: {steps: [{run: ["true"]}]}))
         with_environment(fake_gh(root)) do
-          url = Packager::Git.push_url(project)
+          url = Packager::Git.open(project).push_url
           git(project, "remote", "rename", "origin", "up")
-          Packager::Git.push_url(project).should eq(url)
+          Packager::Git.open(project).push_url.should eq(url)
         end
       end
     end
@@ -1687,14 +1687,14 @@ describe "workflow engine" do
         eventually { File.exists?(log) && File.read(log).ends_with?('\n') }.should be_true
         lines = File.read_lines(log)
         lines.size.should eq(1)
-        lines[0].should start_with("hook report -- github.com acme demo test #{good} Passed in ")
+        lines[0].should start_with("hook report -- https://github.com/acme/demo test #{good} Passed in ")
       end
     end
 
     it "reports every commit" do
       with_project do |root|
         commits = ["a" * 40, "b" * 40]
-        args = ["hook", "report", "--", "github.com", "acme", "demo", "test"] + commits.flat_map { |commit| [commit, "Passed in 1s"] }
+        args = ["hook", "report", "--", "https://github.com/acme/demo", "test"] + commits.flat_map { |commit| [commit, "Passed in 1s"] }
         status, _, errors = run_cli(args, fake_gh(root))
         errors.should eq("")
         status.should eq(0)

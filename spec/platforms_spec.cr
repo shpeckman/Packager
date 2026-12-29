@@ -15,7 +15,7 @@ private def packages(root : String) : Array(String)
 end
 
 private def read_entry(archive : String, entry : String) : String
-  Packager::Command.run!("tar", ["-xzOf", archive, "./#{entry}"])
+  Packager::Executor.run!("tar", ["-xzOf", archive, "./#{entry}"])
 end
 
 # Writes an executable that has only the ELF header of a program for *machine*.

@@ -422,7 +422,7 @@ describe "inputs and results of pushed workflows" do
       status.should eq(0), errors
       log = File.join(root, "packager.log")
       eventually { File.exists?(log) && File.read(log).includes?(commit) }
-      File.read(log).should contain("hook report -- github.com acme demo test #{commit}")
+      File.read(log).should contain("hook report -- https://github.com/acme/demo test #{commit}")
     end
   end
 end

@@ -4,7 +4,7 @@ class Packager::InteractiveInit
   end
 
   # Returns a manifest populated through the configured prompt provider.
-  def manifest(default_name : String, default_version : String, formats : Array(String) = Builder::FORMATS) : Manifest
+  def manifest(default_name : String, default_version : String, formats : Array(String) = Manifest::FORMATS) : Manifest
     name = @prompt.ask("Package name", value: default_name)
     version = @prompt.ask("Version", value: default_version)
     manifest = Manifest.new(name, version)
@@ -13,7 +13,7 @@ class Packager::InteractiveInit
     manifest.license = @prompt.ask("License", value: manifest.license)
     manifest.formats = @prompt.choose(
       "Artifact formats (space to select)",
-      Builder::FORMATS,
+      Manifest::FORMATS,
       formats
     )
     raise Error.new("select at least one artifact format") if manifest.formats.empty?

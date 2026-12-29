@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Crystal 1.16 or newer to compile Packager
+- Crystal 1.23.0-dev or newer to compile Packager
 - GNU `tar` and `gzip` for tar archives and installers
 - Info-ZIP `zip` and `unzip` for ZIP creation and inspection
 - POSIX shell, `tail`, `tar`, and `mktemp` on installer targets
